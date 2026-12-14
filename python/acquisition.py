@@ -37,7 +37,10 @@ NOISE_ONLY_THRESHOLD = gamma.isf(FALSE_ALARM / CELLS, BLOCKS) / BLOCKS
 
 def sampled_code(prn):
     """One code period as +1/-1, sampled at FS (about 2 samples per chip)."""
-    chips = 1 - 2 * np.array(ca_code(prn))
+    return sample(1 - 2 * np.array(ca_code(prn)))
+
+
+def sample(chips):
     return chips[np.arange(N) * 1023 // N]
 
 
@@ -70,15 +73,20 @@ def best(power):
     return int(DOPPLERS[d]), s * CHIPS_PER_SAMPLE, power[d, s]
 
 
-def unused_codes():
+def unused_chips():
     """13 valid codes from G2 tap pairs that PRN 1-32 don't use: a "no satellite" check."""
     pairs = set(combinations(range(1, 11), 2)) - set(TAPS.values())
     for pair in sorted(pairs):
         TAPS[0] = pair
         try:
-            yield sampled_code(0)
+            yield 1 - 2 * np.array(ca_code(0))
         finally:
             del TAPS[0]
+
+
+def unused_codes():
+    """The unused codes, sampled like sampled_code()."""
+    return map(sample, unused_chips())
 
 
 def measure_threshold(x):

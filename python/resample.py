@@ -1,7 +1,32 @@
 """Shrink the recording: 25 MS/s int16 I/Q -> 2.048 MS/s 2-bit I/Q.
+** GPS Signal Preprocessing
 
-Run from the repo root with: python python/resample.py
+Reduce the size of the original TEXBAT recording
+before performing satellite acquisition and tracking.
+
+1. Filter Design:
+   Designs a low-pass FIR filter to preserve frequencies
+   within 0.9 MHz and suppress unwanted higher frequencies
+   to prevent aliasing during resampling.
+
+2. Resampling:
+   Reduces the sampling rate from 25 MS/s to 2.048 MS/s
+   using rational resampling factors of 256 and 3125.
+   The recording is processed in chunks to reduce memory
+   usage. Padding provides neighboring samples so that
+   filtering remains accurate near chunk boundaries.
+   The extra padding is discarded after resampling.
+
+3. Quantization:
+   Maps each I and Q component to one of four possible
+   values (-3, -1, +1, +3), preserving its sign and
+   relative magnitude.
+
+   This allows each component to be represented using
+   two bits at the expense of some signal information.
+   Currently, these values are stored as int8.
 """
+
 import matplotlib
 
 matplotlib.use("Agg")
