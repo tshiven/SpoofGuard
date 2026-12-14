@@ -2,6 +2,25 @@
 
 Run from the repo root with: python python/spectrum.py
 """
+# This program reads a specified duration of raw GPS data
+# from the downloaded TEXBAT recording.
+#
+# It uses the starting time, duration and sampling rate
+# to determine which I/Q samples to read from the file.
+# After checking that sufficient data exists, it combines
+# the I and Q values into complex samples (I + jQ).
+#
+# Welch's method divides the signal into overlapping
+# segments, calculates their power spectral densities,
+# and averages them to obtain a smoother spectrum.
+#
+# The spectrum is converted to decibels and normalized
+# relative to its median level, allowing us to visualize
+# which frequency regions contain relatively more power.
+#
+# This serves as an initial sanity check of the recorded
+# GPS data before preprocessing and satellite acquisition.
+
 import matplotlib
 
 matplotlib.use("Agg")  # draw straight to a file, no window needed
