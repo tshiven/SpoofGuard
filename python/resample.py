@@ -55,23 +55,52 @@ def design_filter():
     return firwin(taps | 1, (keep + stop) / 2 / nyquist, window=("kaiser", beta))
 
 
-def resample_chunks(raw, taps):
-    """Yield resampled complex chunks from an int16 array of I,Q,I,Q,...
+class Resampler:
+    """Resamples a recording that arrives in pieces, as if it came all at once.
 
-    Each chunk is filtered with PAD real neighbouring samples on both sides,
-    which are then cut off, so the chunks join without seams.
+    Each 0.1 s chunk is filtered with PAD real neighbouring samples on both sides,
+    which are then cut off, so the chunks join without seams. `tail` holds the
+    samples still needed for the next chunk. Saving it is enough to stop and
+    continue later.
     """
-    n = len(raw) // 2 // DOWN * DOWN
-    extra = PAD // DOWN * UP
-    for start in range(0, n, CHUNK):
-        stop = min(start + CHUNK, n)
-        lo, hi = max(start - PAD, 0), min(stop + PAD, n)
-        pairs = np.asarray(raw[2 * lo:2 * hi], dtype=np.float32)
-        x = np.zeros(stop - start + 2 * PAD, dtype=np.complex64)
-        at = lo - (start - PAD)  # nonzero only at the very start of the file
-        x[at:at + hi - lo] = pairs[0::2] + 1j * pairs[1::2]
-        y = resample_poly(x, UP, DOWN, window=taps)
-        yield y[extra:extra + (stop - start) // DOWN * UP].astype(np.complex64)
+
+    def __init__(self, taps, tail=None):
+        self.taps = taps
+        # nothing comes before the recording, so start with zeros
+        self.tail = np.zeros(2 * PAD, np.float32) if tail is None else tail
+
+    def feed(self, raw):
+        """Take I,Q,I,Q,... and return the resampled complex samples that are ready."""
+        data = np.concatenate([self.tail, np.asarray(raw, dtype=np.float32)])
+        out, at = [], 0
+        while len(data) - at >= 2 * (CHUNK + 2 * PAD):
+            out.append(self._filter(data[at:at + 2 * (CHUNK + 2 * PAD)]))
+            at += 2 * CHUNK
+        self.tail = data[at:].copy()
+        return np.concatenate(out) if out else np.empty(0, np.complex64)
+
+    def finish(self):
+        """Return the last samples, as if zeros follow the recording."""
+        left = len(self.tail) // 2 - PAD  # samples not converted yet
+        ready = self.feed(np.zeros(2 * PAD, np.float32)) if left >= CHUNK else None
+        keep = (left - (CHUNK if ready is not None else 0)) // DOWN * DOWN
+        data = np.concatenate([self.tail, np.zeros(2 * PAD, np.float32)])
+        last = self._filter(data[:2 * (keep + 2 * PAD)]) if keep else np.empty(0, np.complex64)
+        return last if ready is None else np.concatenate([ready, last])
+
+    def _filter(self, pairs):
+        y = resample_poly(np.ascontiguousarray(pairs).view(np.complex64), UP, DOWN,
+                          window=self.taps)
+        extra = PAD // DOWN * UP
+        return y[extra:len(y) - extra].astype(np.complex64)
+
+
+def resample_chunks(raw, taps):
+    """Yield resampled complex chunks from a whole array of I,Q,I,Q,..."""
+    stream = Resampler(taps)
+    for start in range(0, len(raw), 2 * CHUNK):
+        yield stream.feed(raw[start:start + 2 * CHUNK])
+    yield stream.finish()
 
 
 def quantize_2bit(v, sigma):
@@ -86,7 +115,7 @@ def convert():
     with open(FLOAT_FILE, "wb") as f_float, open(QUANT_FILE, "wb") as f_quant:
         for y in resample_chunks(raw, design_filter()):
             iq = y.view(np.float32)  # I,Q,I,Q,...
-            if sigma is None:
+            if sigma is None and len(iq):
                 sigma = iq.std()  # set once from the first 0.1 s, then fixed
             iq.tofile(f_float)
             quantize_2bit(iq, sigma).tofile(f_quant)

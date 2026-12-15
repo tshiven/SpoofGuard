@@ -5,11 +5,13 @@ satellite's signal lined up with the recording, using two feedback loops:
   PLL (carrier): turns the copy's phase until all the signal is in I, none in Q.
   DLL (code):    slides the copy's code until Early and Late are equally strong.
 
-Run from the repo root (acquisition runs first and takes most of the time):
-    python python/tracking.py          all satellites found by acquisition
-    python python/tracking.py 23       only PRN 23
+Run from the repo root (acquisition runs first, on the first 10 s):
+    python python/tracking.py clean        all satellites found by acquisition
+    python python/tracking.py ds2 23 13    only PRN 23 and 13, in recording ds2
 
-Output, one row per millisecond, in data/tracking_prnNN.npz:
+Satellites are independent, so each one gets its own CPU core.
+
+Output, one row per millisecond, in data/tracking_<recording>_prnNN.npz:
     time        s, start of each 1 ms block
     I, Q        7 correlator taps per row, in the order of tap_names
     doppler     Hz
@@ -19,6 +21,8 @@ Output, one row per millisecond, in data/tracking_prnNN.npz:
     tap_names, tap_offsets (chips), prn, start_doppler (Hz)
 """
 import sys
+import time as clock
+from multiprocessing import Pool
 
 import matplotlib
 
@@ -30,6 +34,10 @@ from acquisition import best, correlate, doppler_ffts, measure_threshold, sample
 from ca_code import TAPS as PRNS
 from ca_code import ca_code
 from resample import FLOAT_FILE, FS
+
+RECORDINGS = {"clean": FLOAT_FILE, "ds2": "data/ds2_2048k_float32.bin",
+              "ds3": "data/ds3_2048k_float32.bin"}
+ACQUIRE_SECONDS = 10  # acquisition and its threshold use only the start
 
 T = 1e-3             # integration time, one code period
 CHIP_RATE = 1.023e6  # chips per second
@@ -91,7 +99,10 @@ class Tracker:
     """Tracks one satellite. Feed it samples in chunks of any size."""
 
     def __init__(self, chips, shift, doppler):
-        self.chips = chips
+        # One period plus a few chips on both sides, so taps can reach past the
+        # ends without wrapping the index. Entry i holds chip i - 2.
+        self.chips = np.tile(chips, 3)[1021:2051].astype(np.float32)
+        self.n = np.arange(2100)
         self.skip, self.code_phase = code_start(shift, doppler)  # samples, chips
         self.doppler = doppler      # Hz
         self.carrier_phase = 0.0    # cycles
@@ -120,14 +131,15 @@ class Tracker:
 
     def step(self, x):
         """Correlate one code period, then correct the Doppler and code rate."""
-        n = np.arange(len(x))
+        n = self.n[:len(x)]
         turn = self.carrier_phase + n * self.doppler / FS
-        wiped = x * np.exp(-2j * np.pi * turn)
+        wiped = (x * np.exp(-2j * np.pi * turn)).astype(np.complex64)
 
         # Read the code at fractional positions: chip 10.75 is inside chip 10.
         position = self.code_phase + n * self.code_rate / FS
-        index = np.floor(position + TAP_OFFSETS[:, None]).astype(int) % 1023
-        taps = self.chips[index] @ wiped
+        index = (position + (TAP_OFFSETS[:, None] + 2)).astype(np.int32)  # rounds down
+        pairs = self.chips.take(index) @ wiped.view(np.float32).reshape(-1, 2)
+        taps = pairs[:, 0].astype(float) + 1j * pairs[:, 1]
 
         # Costas: the angle of P, but the same for P and -P, so bits don't matter.
         i, q = taps[P].real, taps[P].imag
@@ -239,8 +251,18 @@ def plot_tracking(prn, r, out):
     plt.close(fig)
 
 
-def main(wanted):
-    x = np.memmap(FLOAT_FILE, dtype=np.complex64, mode="r")
+def track_file(job):
+    """Track one satellite through a whole recording (runs on its own core)."""
+    path, chips, shift, doppler = job
+    tracker = Tracker(chips, shift, doppler)
+    for chunk in read_chunks(path):
+        tracker.process(chunk)
+    return tracker.results()
+
+
+def main(name, wanted):
+    path = RECORDINGS[name]
+    x = np.memmap(path, dtype=np.complex64, mode="r")[:round(ACQUIRE_SECONDS * FS)]
     found, (control_hit, control_chips) = find_satellites(x)
     if missing := set(wanted) - set(found):
         raise SystemExit(f"Not found by acquisition: {sorted(missing)}")
@@ -248,28 +270,31 @@ def main(wanted):
     starts = {prn: (chips_of(prn), hit) for prn, hit in found.items()
               if not wanted or prn in wanted}
     starts["none"] = control_chips, control_hit  # a code nobody sends: must not lock
-    trackers = {}
-    for prn, (chips, (coarse, shift, _)) in starts.items():
-        trackers[prn] = Tracker(chips, shift, refine_doppler(x, chips, shift, coarse))
-    first_doppler = {prn: tracker.doppler for prn, tracker in trackers.items()}
-    for chunk in read_chunks(FLOAT_FILE):
-        for tracker in trackers.values():
-            tracker.process(chunk)
+    first_doppler = {prn: refine_doppler(x, chips, shift, coarse)
+                     for prn, (chips, (coarse, shift, _)) in starts.items()}
+    began = clock.time()
+    with Pool() as pool:
+        tracks = pool.map(track_file, [(path, chips, shift, first_doppler[prn])
+                                       for prn, (chips, (_, shift, _)) in starts.items()],
+                          chunksize=1)
+    tracks = dict(zip(starts, tracks))
+    print(f"{name}: tracked {tracks['none']['time'][-1]:.0f} s of signal "
+          f"in {clock.time() - began:.0f} s")
 
     print("\n      |        Doppler (Hz)          | code shift | C/N0  | phase | flips on | ")
     print("  PRN | coarse   refined    tracked  |   (chips)  | dB-Hz | lock  | one ms   | result")
-    for prn, tracker in trackers.items():
-        r, checks = tracker.results(), lock_checks(tracker.results())
+    for prn, r in tracks.items():
+        checks = lock_checks(r)
         print(f" {prn:>4} | {starts[prn][1][0]:+5d}  {first_doppler[prn]:+8.1f}  "
               f"{r['doppler'][SETTLE:].mean():+8.1f}   |  {r['code_shift'][-1]:8.2f}  "
               f"| {checks['cn0']:5.1f} | {checks['phase']:5.2f} |   {checks['bits']:4.0%}   "
               f"| {'LOCKED' if checks['locked'] else 'no lock'}")
         if prn != "none":
-            np.savez(f"data/tracking_prn{prn:02d}.npz", prn=prn,
+            np.savez(f"data/tracking_{name}_prn{prn:02d}.npz", prn=prn,
                      start_doppler=first_doppler[prn], **r)
-            plot_tracking(prn, r, f"plots/tracking_prn{prn:02d}.png")
-    print("saved data/tracking_prnNN.npz and plots/tracking_prnNN.png")
+            plot_tracking(prn, r, f"plots/tracking_{name}_prn{prn:02d}.png")
+    print(f"saved data/tracking_{name}_prnNN.npz and plots/tracking_{name}_prnNN.png")
 
 
 if __name__ == "__main__":
-    main([int(arg) for arg in sys.argv[1:]])
+    main(sys.argv[1], [int(arg) for arg in sys.argv[2:]])

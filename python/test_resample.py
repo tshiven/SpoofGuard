@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 from scipy.signal import resample_poly
 
-from resample import CHUNK, DOWN, FS, UP, design_filter, quantize_2bit, resample_chunks
+from resample import (CHUNK, DOWN, FS, UP, Resampler, design_filter, quantize_2bit,
+                      resample_chunks)
 from spectrum import RAW_FS
 
 TAPS = design_filter()
@@ -47,3 +48,19 @@ def test_chunks_join_without_seams():
 def test_quantizer():
     v = np.array([-250, -50, 50, 250])
     assert quantize_2bit(v, sigma=100).tolist() == [-3, -1, 1, 3]
+
+
+@pytest.mark.parametrize("blocks", [1, 800, 801, 805, 1605])  # 800 blocks = 1 chunk
+def test_stopping_and_resuming_changes_nothing(blocks):
+    rng = np.random.default_rng(1)
+    raw = rng.integers(-5000, 5000, size=2 * blocks * DOWN).astype(np.int16)
+    whole = resample_poly(raw.astype(np.float32).view(np.complex64), UP, DOWN, window=TAPS)
+    parts, tail = [], None
+    for piece in np.array_split(raw, 4):  # a new Resampler each time, like a restart
+        stream = Resampler(TAPS, tail)
+        parts.append(stream.feed(piece))
+        tail = stream.tail
+    parts.append(stream.finish())
+    got = np.concatenate(parts)
+    assert len(got) == blocks * UP
+    assert np.allclose(got, whole, atol=0.05)  # values are in the thousands
