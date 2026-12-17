@@ -15,14 +15,22 @@ os.environ["PATH"] = os.pathsep.join(
 
 
 def run(top, sources, test_module, simulator="icarus", parameters=None):
-    """Compile `sources`, then run the cocotb tests in `test_module` against `top`."""
-    build = ROOT / "tb" / "sim_build" / f"{top}_{simulator}"
+    """Compile `sources`, then run the cocotb tests in `test_module` against `top`.
+
+    Each parameter set gets its own build folder, and the parameters are passed
+    to the tests as environment variables PARAM_<NAME> (e.g. PARAM_W=8).
+    """
+    parameters = parameters or {}
+    tag = "".join(f"_{k}{v}" for k, v in sorted(parameters.items()))
+    build = ROOT / "tb" / "sim_build" / f"{top}_{simulator}{tag}"
     runner = get_runner(simulator)
     runner.build(sources=[ROOT / s for s in sources], hdl_toplevel=top,
-                 build_dir=build, parameters=parameters or {}, always=True,
+                 build_dir=build, parameters=parameters, always=True,
                  timescale=("1ns", "1ps"), waves=True)
     results = runner.test(hdl_toplevel=top, test_module=test_module,
-                          test_dir=Path(__file__).parent, build_dir=build, waves=True)
+                          test_dir=Path(__file__).parent, build_dir=build, waves=True,
+                          results_xml=build / "results.xml",
+                          extra_env={f"PARAM_{k}": str(v) for k, v in parameters.items()})
     # cocotb only raises on failures under pytest; check here so it always does
     count, failed = get_results(results)
     if failed or not count:
