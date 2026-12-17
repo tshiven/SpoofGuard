@@ -1,0 +1,2 @@
+# GitHub language stats: .v is ambiguous (Verilog, Coq, V); these files are Verilog.
+*.v linguist-language=Verilog
