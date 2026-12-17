@@ -1,12 +1,28 @@
-"""Download part of a TEXBAT recording and shrink it, without keeping the raw data.
+"""
+SpoofGuard - TEXBAT Data Download and Preprocessing
 
-    python python/fetch.py ds2 300      first 300 s of ds2
+Downloads large TEXBAT GPS recordings in manageable 10-second
+chunks (1 GB each) to minimize local storage requirements.
 
-Works in 10 s pieces (1 GB): download, resample to 2.048 MS/s, delete. Run the same
-command again after an interruption and it continues where it stopped, even in
-the middle of a piece. The result is the same as converting it all at once.
+Processing pipeline:
+1. Download raw 16-bit I/Q samples using HTTP range requests.
+2. Resample from 25 MS/s to 2.048 MS/s using a streaming filter.
+3. Generate two versions of the processed signal:
+   - Float32: software analysis, acquisition and tracking.
+   - 2-bit quantized: resource-efficient FPGA processing.
+4. Save processing progress and filter state to support
+   recovery from interruptions.
+5. Delete raw chunks after successful processing.
 
-Output: data/ds2_2048k_float32.bin and data/ds2_2048k_2bit.bin
+The streaming resampler preserves filter continuity across
+chunks, avoiding discontinuities at chunk boundaries.
+
+Usage:
+    python python/fetch.py ds2 300
+
+Output:
+    data/ds2_2048k_float32.bin
+    data/ds2_2048k_2bit.bin
 """
 import os
 import subprocess

@@ -3,3 +3,9 @@ data/
 .venv/
 __pycache__/
 .pytest_cache/
+tb/sim_build/
+results.xml
+*.fst
+*.vcd
+*.result.xml
+tb/__pycache__/
