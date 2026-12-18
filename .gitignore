@@ -9,3 +9,4 @@ results.xml
 *.vcd
 *.result.xml
 tb/__pycache__/
+build/

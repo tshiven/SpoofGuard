@@ -29,6 +29,7 @@ module correlator_channel #(parameter AW = 16) (
     input  wire [6:0]        tap_en,      // VE, E, EM, P, LM, L, VL = bits 0..6
     output wire [7*AW-1:0]   i_sum,
     output wire [7*AW-1:0]   q_sum,
+    output wire              period_next, // 1 in the clock before a sample_en edge that starts a code period (see nco_channel.v)
     output wire [6:0]        sum_en,
     output wire              dump_valid
 );
@@ -51,6 +52,7 @@ module correlator_channel #(parameter AW = 16) (
     nco_channel nco (
         .clk(clk), .rst(rst), .sample_en(sample_en), .load(load), .prn(prn),
         .code_fcw(code_fcw), .carr_fcw(carr_fcw),
+        .period_next(period_next),
         .out_valid(nco_valid), .chip(chip), .epoch(epoch),
         .chip_prev(chip_prev), .chip_next(chip_next),
         .code_phase(code_phase), .cos_out(cos_v), .sin_out(sin_v)

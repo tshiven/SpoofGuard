@@ -1,3 +1,10 @@
+// period_next (look-ahead for double-buffered FCWs): during the clock BEFORE a
+// rising edge at which sample_en would be the first sample of a new code period
+// (the sample whose chip index wraps 1022 -> 0, or the first sample after
+// load/reset), period_next = 1. That is the edge whose NCO step must already use
+// the new FCW, so the wrapper muxes the shadow FCW in on period_next and commits
+// it when sample_en fires. It is combinational from registers (carry & epoch),
+// plus a held flag so it stays high through gaps until that sample arrives.
 // Latency L = 1: outputs for sample k are valid the clock after its sample_en.
 // The phases are captured before the step (= sample k); the chip lags the phase
 // by one clock, so after the same edge it also belongs to sample k.
@@ -12,6 +19,7 @@ module nco_channel (
     input wire [31:0] code_fcw,
     input wire [31:0] carr_fcw,
 
+    output wire period_next,
     output wire out_valid,
     output wire chip,
     output wire epoch,
@@ -84,6 +92,18 @@ else if (sample_en) begin
 end
 else valid <= 0;
 end
+
+// Carry (registered) and epoch (chip 1022) both high: the code counter wraps at the
+// coming edge, so the next sample starts a period. Held in period_pending if no
+// sample_en arrives at that edge; a sample_en at the edge consumes it.
+reg period_pending;
+wire wrap_now = code_carry & epoch;
+always @(posedge clk)
+    if (rst | load)     period_pending <= 1'b1;
+    else if (sample_en) period_pending <= 1'b0;
+    else if (wrap_now)  period_pending <= 1'b1;
+assign period_next = period_pending | wrap_now;
+
 assign code_phase = aligned_code_phase;
 assign out_valid = valid;
 endmodule

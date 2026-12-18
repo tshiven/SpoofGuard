@@ -1,0 +1,12 @@
+// Tang Primer 25K Dock pins for spoofguard_top. Source: Sipeed's TangPrimer-25K-example,
+// UART/simple_uart/src/top.cst (clock E2, button S1 H11, debugger UART B3 = FPGA input,
+// C3 = FPGA output), all 3.3 V LVCMOS. The 50 MHz clock frequency is the example's
+// assumption (its SDC and baud divider), not stated by Sipeed's wiki: confirm on hardware.
+IO_LOC "clk" E2;
+IO_LOC "rst_btn" H11;
+IO_LOC "uart_rx" B3;
+IO_LOC "uart_tx" C3;
+IO_PORT "clk" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
+IO_PORT "rst_btn" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=NONE BANK_VCCIO=3.3;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
