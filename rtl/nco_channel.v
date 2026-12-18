@@ -15,6 +15,8 @@ module nco_channel (
     output wire out_valid,
     output wire chip,
     output wire epoch,
+    output wire chip_prev,       // neighbours of chip, same sample (for E/L taps)
+    output wire chip_next,
     output wire [31:0] code_phase,
     output wire signed [2:0] cos_out,
     output wire signed [2:0] sin_out
@@ -54,7 +56,9 @@ ca_code_gen code_generator (
     .load(load),
     .chip_en(code_carry),
     .chip(chip),
-    .epoch(epoch)
+    .epoch(epoch),
+    .chip_prev(chip_prev),
+    .chip_next(chip_next)
 );
 
  carrier_lut lut_generator (

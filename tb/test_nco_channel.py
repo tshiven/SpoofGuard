@@ -60,6 +60,7 @@ class Bench:
         if want:
             got = dict(chip=int(d.chip.value), epoch=int(d.epoch.value),
                        code_phase=int(d.code_phase.value),
+                       chip_prev=int(d.chip_prev.value), chip_next=int(d.chip_next.value),
                        cos=d.cos_out.value.to_signed(), sin=d.sin_out.value.to_signed())
             assert got == want, f"sample {self.samples}: got {got}, want {want}"
             self.samples += 1

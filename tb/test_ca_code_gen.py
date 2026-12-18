@@ -159,6 +159,24 @@ async def epoch_spacing(dut):
     assert rises == [1022, 2045, 3068], f"epoch rose after {rises} enables"
 
 
+@cocotb.test()
+async def neighbours_every_prn(dut):
+    """chip_prev / chip_next = the chips before / after the current one, for every
+    PRN and every index, including right after load (prev = chip 1022) and at the
+    wrap (next of chip 1022 = chip 0)."""
+    await start(dut)
+    for prn in TAPS:
+        code = CODES[prn]
+        await step(dut, load=1, prn=prn)
+        for k in range(1, 1023 + 3):
+            # step() returns at a falling edge, where the outputs are settled
+            idx = (k - 1) % 1023
+            got = (int(dut.chip_prev.value), int(dut.chip_next.value))
+            want = (code[(idx - 1) % 1023], code[(idx + 1) % 1023])
+            assert got == want, f"PRN {prn}, chip {idx}: (prev, next) = {got}, want {want}"
+            await step(dut, chip_en=1)   # ends on a falling edge with inputs still set
+
+
 @pytest.mark.skipif(not RTL.exists(), reason="rtl/ca_code_gen.v not written yet")
 def test_ca_code_gen():
     from sim import run

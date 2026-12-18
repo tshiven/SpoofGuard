@@ -5,7 +5,9 @@ module ca_code_gen (
     input wire load,
     input wire chip_en,
     output wire chip,
-    output wire epoch
+    output wire epoch,
+    output wire chip_prev,   // chip before this one (chip 1022 when at chip 0)
+    output wire chip_next    // chip after this one  (chip 0 when at chip 1022)
 );
    wire g1_feedback;
    wire g2_feedback;
@@ -84,6 +86,19 @@ assign g2_out = g2[tap_psn[7:4]] ^ g2[tap_psn[3:0]];
 
 // Generate the current C/A chip
 assign chip = g2_out ^ g1[0];
+
+// Neighbouring chips for the correlator's early/late taps, read straight from the
+// LFSR state so they are exact at the 1022 -> 0 wrap and right after load.
+// next: the state after one more shift.
+wire       g1_next0 = g1[1];                  // only bit 0 of G1 is used
+wire [9:0] g2_next = {g2_feedback, g2[9:1]};
+// prev: the state one shift back (the LFSR run backwards). A shift made
+// new[8:0] = old[9:1] and new[9] = feedback(old), so old[9:1] = new[8:0] and
+// old[0] = new[9] ^ (the other feedback taps of old, which are bits of new).
+wire       g1_prev0 = g1[9] ^ g1[6];
+wire [9:0] g2_prev = {g2[8:0], g2[9] ^ g2[7] ^ g2[6] ^ g2[3] ^ g2[1] ^ g2[0]};
+assign chip_next = g1_next0 ^ g2_next[tap_psn[7:4]] ^ g2_next[tap_psn[3:0]];
+assign chip_prev = g1_prev0 ^ g2_prev[tap_psn[7:4]] ^ g2_prev[tap_psn[3:0]];
 
 // 5. Implement chip counter and epoch
 reg [9:0] chip_count;
