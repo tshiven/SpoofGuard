@@ -19,7 +19,7 @@ class FpgaLink:
     def __init__(self, link):
         self.link = link
         self.parser = P.Parser()
-        self.acks, self.results = [], []
+        self.acks, self.results, self.detects = [], [], []
         self.bytes_out = self.bytes_in = 0
 
     @classmethod
@@ -32,7 +32,7 @@ class FpgaLink:
         data = self.link.read(self.link.in_waiting or 0)
         self.bytes_in += len(data)
         for obj in self.parser.feed(data):
-            (self.acks if isinstance(obj, P.Ack) else self.results).append(obj)
+            {P.Ack: self.acks, P.Result: self.results, P.Detect: self.detects}[type(obj)].append(obj)
 
     def write(self, data):
         self.link.write(data)

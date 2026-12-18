@@ -2,7 +2,8 @@
 the cocotb tests (so the tests exercise exactly what the real host sends).
 
 A frame is   A5 | TYPE | LEN | PAYLOAD (LEN bytes) | CHK   with CHK = XOR of TYPE..PAYLOAD.
-Host -> FPGA: LOAD, FCW, CTRL, DATA, PING, TAPS.  FPGA -> host: ACK and RESULT.
+Host -> FPGA: LOAD, FCW, CTRL, DATA, PING, TAPS, DETCFG, LOCK.  FPGA -> host: ACK, RESULT
+and DETECT (one per detector window).
 Samples travel packed two per byte, {I[1:0], Q[1:0]} per nibble, first sample in the
 high nibble, using hw_model's 2-bit encoding (sign, magnitude). See rtl/proto_rx.v
 and rtl/proto_tx.v for the hardware side.
@@ -10,9 +11,9 @@ and rtl/proto_tx.v for the hardware side.
 from dataclasses import dataclass
 
 SYNC = 0xA5
-LOAD, FCW, CTRL, DATA, PING, TAPS = 1, 2, 3, 4, 5, 6
-ACK, RESULT = 0x80, 0x82
-EXPECT_LEN = {ACK: 6, RESULT: 30}   # payload length of each FPGA -> host frame
+LOAD, FCW, CTRL, DATA, PING, TAPS, DETCFG, LOCK = 1, 2, 3, 4, 5, 6, 7, 8
+ACK, RESULT, DETECT = 0x80, 0x82, 0x84
+EXPECT_LEN = {ACK: 6, RESULT: 30, DETECT: 10}   # payload length of each FPGA -> host frame
 MAX_DATA = 255                     # payload bytes per DATA frame = 510 samples
 
 ERR_BITS = {0: "checksum", 1: "length/type", 2: "no buffer room", 3: "uart framing",
@@ -53,6 +54,26 @@ def ping():
     return frame(PING)
 
 
+MODE_SEL = {"always3": 0, "always7": 1, "adaptive": 2}
+
+
+def detcfg(regs, run=True, adaptive=False, lock=True):
+    """Detector settings (hw_detector.Registers) -> DETCFG frame. Restarts the detector.
+    run: enable it (off = held in reset). adaptive: let it drive the correlator's taps;
+    otherwise the manual taps stay in charge and it only watches."""
+    ctl = (int(run) | int(adaptive) << 1 | int(lock) << 2 | int(regs.power_trigger) << 3
+           | regs.mode << 4)
+    body = bytes([ctl])
+    for v in (regs.h3_2, regs.h7_2, regs.s3_2, regs.hp_2, regs.lim):
+        body += int(v).to_bytes(2, "big")
+    return frame(DETCFG, body + int(regs.p_min).to_bytes(4, "big"))
+
+
+def lock(is_locked):
+    """Tracking-lock bit for the detector's window validity (does not restart it)."""
+    return frame(LOCK, bytes([int(bool(is_locked))]))
+
+
 def pack_samples(i_bits, q_bits):
     """2-bit I and Q codes (0..3) -> bytes, two samples each. Needs an even count."""
     if len(i_bits) != len(q_bits) or len(i_bits) % 2:
@@ -87,6 +108,7 @@ class Ack:
     def fcw_queued(self):
         return self.status >> 4 & 3
 
+    alarm_latched = property(lambda s: bool(s.status >> 7 & 1))
     playing = property(lambda s: bool(s.status & 1))
     stalled = property(lambda s: bool(s.status >> 3 & 1))
     buffer_empty = property(lambda s: bool(s.status >> 2 & 1))
@@ -98,6 +120,27 @@ class Result:
     sum_en: int
     i: list          # 7 signed sums, tap order VE..VL
     q: list
+
+
+@dataclass
+class Detect:
+    """One detector window report."""
+    flags: int
+    cusum_u: int
+    cusum_d: int
+
+    alarm_shape = property(lambda s: bool(s.flags & 1))
+    alarm_power = property(lambda s: bool(s.flags >> 1 & 1))
+    window_ok = property(lambda s: bool(s.flags >> 2 & 1))
+    window_mode7 = property(lambda s: bool(s.flags >> 3 & 1))   # taps this window used
+    mode7 = property(lambda s: bool(s.flags >> 4 & 1))          # taps for the next window
+    overrun = property(lambda s: bool(s.flags >> 5 & 1))
+    exceed_shape = property(lambda s: bool(s.flags >> 6 & 1))
+    exceed_amp = property(lambda s: bool(s.flags >> 7 & 1))
+    suspect = property(lambda s: bool(s.flags >> 8 & 1))
+    half = property(lambda s: bool(s.flags >> 9 & 1))
+    slow = property(lambda s: bool(s.flags >> 10 & 1))
+    phase = property(lambda s: s.flags >> 11 & 3)               # 0 settle, 1 learn, 2 run
 
 
 class Parser:
@@ -138,6 +181,9 @@ class Parser:
                 out.append(Result(payload[0], payload[1],
                                   [_signed16(s[2 * k], s[2 * k + 1]) for k in range(7)],
                                   [_signed16(s[14 + 2 * k], s[15 + 2 * k]) for k in range(7)]))
+            elif ftype == DETECT and len(payload) == 10:
+                out.append(Detect(payload[0] << 8 | payload[1],
+                                  int.from_bytes(payload[2:6], "big"), int.from_bytes(payload[6:], "big")))
             else:
                 self.bad += 1
 
@@ -152,3 +198,7 @@ def result_frame(seq, sum_en, i, q):
     for v in list(i) + list(q):
         body += (v & 0xFFFF).to_bytes(2, "big")
     return frame(RESULT, body)
+
+
+def detect_frame(flags, cusum_u, cusum_d):
+    return frame(DETECT, flags.to_bytes(2, "big") + cusum_u.to_bytes(4, "big") + cusum_d.to_bytes(4, "big"))

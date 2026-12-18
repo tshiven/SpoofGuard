@@ -81,3 +81,20 @@ def test_closed_loop_replay_against_fake_board():
     link = FpgaLink(FakeFpga(buf_bytes=3 * 1024))        # holds ~3 periods; must stream
     stats = run_session(link, tr, payload, rows, 17, log=lambda *_: None)
     assert stats["periods"] == 10 and len(link.results) == 10
+
+
+def test_detector_frames():
+    from hw_detector import Registers
+    regs = Registers(mode="adaptive", p_min=123456)
+    f = P.detcfg(regs, run=True, adaptive=True, lock=False)
+    assert f[1] == P.DETCFG and f[2] == 15 and len(f) == 19 and P.checksum(f[1:]) == 0
+    assert f[3] == 0b0010_1011                      # run, adaptive, no lock, power trigger, mode 2
+    assert int.from_bytes(f[4:6], "big") == regs.h3_2 and int.from_bytes(f[15:19 - 1][-4:], "big") == 123456
+    assert P.lock(True)[3] == 1 and P.lock(False)[3] == 0
+
+    p = P.Parser()
+    (d,) = p.feed(P.detect_frame(0b0001_0000_0001_0101, 77, 0xFFFFFFFF))
+    assert isinstance(d, P.Detect) and d.alarm_shape and not d.alarm_power and d.window_ok
+    assert d.mode7 and d.phase == 2
+    assert d.cusum_u == 77 and d.cusum_d == 0xFFFFFFFF
+    assert P.Ack(0, 0x80, 0, 0, 0).alarm_latched

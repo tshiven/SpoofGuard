@@ -1,7 +1,7 @@
 """Synthesize, place-and-route and pack spoofguard_top for the Tang Primer 25K with the
 OSS CAD Suite (yosys -> nextpnr-himbaechel -> gowin_pack). Run from the repo root:
 
-    python fpga/build.py [--top spoofguard_top] [--freq 50] [--cpb 434] [--buf-aw 15]
+    python fpga/build.py [--top spoofguard_top] [--freq 50] [--cpb 434] [--buf-aw 15] [--det-win 1000 ...]
 
 Outputs go to build/ (not committed): <top>.json (netlist), <top>_pnr.json, <top>.fs
 (bitstream), and the logs yosys.log / nextpnr.log with resource use and timing.
@@ -35,15 +35,22 @@ def main():
     ap.add_argument("--freq", type=float, default=50.0, help="target clock, MHz")
     ap.add_argument("--cpb", type=int, default=434, help="UART clocks per bit (434 = 115200 baud at 50 MHz)")
     ap.add_argument("--buf-aw", type=int, default=15, help="sample buffer = 2^N bytes")
+    for name, default in (("win", 1000), ("settle", 5), ("scan", 10), ("dwell", 5), ("persist", 2)):
+        ap.add_argument(f"--det-{name}", type=int, default=default,
+                        help="detector parameter DET_%s (the host must use the same value)" % name.upper())
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
 
     out = ROOT / "build"
     out.mkdir(exist_ok=True)
     srcs = sorted((ROOT / "rtl").glob("*.v"))
+    extra = ""
+    if a.top == "spoofguard_top":
+        extra = (f"-set BUF_AW {a.buf_aw} -set DET_WIN {a.det_win} -set DET_SETTLE {a.det_settle} "
+                 f"-set DET_SCAN {a.det_scan} -set DET_DWELL {a.det_dwell} -set DET_PERSIST {a.det_persist} ")
     script = "; ".join(
         [f"read_verilog -sv {' '.join(s.as_posix() for s in srcs)}",
-         f"chparam -set CLKS_PER_BIT {a.cpb} {'-set BUF_AW %d ' % a.buf_aw if a.top == 'spoofguard_top' else ''}{a.top}",
+         f"chparam -set CLKS_PER_BIT {a.cpb} {extra}{a.top}",
          f"synth_gowin -top {a.top} -family gw5a -json {(out / (a.top + '.json')).as_posix()}",
          "stat"])
     print("yosys ...")

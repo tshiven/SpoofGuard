@@ -11,6 +11,7 @@
 // replay_ctrl.v and proto_tx.v; reads bytes from uart_rx.v.
 //   types: 1 LOAD[prn,tap_en] 2 FCW[code32,carr32] 3 CTRL[flags,rate16]
 //          4 DATA[bytes]  5 PING[]  6 TAPS[tap_en]
+//          7 DETCFG[15 B, detector settings; see detector_regs.v]  8 LOCK[flags]
 //   err bits: 0 checksum, 1 length/type, 2 no buffer room, 3 UART framing,
 //             4 timeout, 5 FCW queue full, 6 result lost
 `default_nettype none
@@ -30,8 +31,8 @@ module proto_rx #(parameter FW = 16, TIMEOUT_BITS = 22) (
     output reg           commit,
     output reg           abort,
     // decoded commands (valid for one clock; payload in `pay`)
-    output reg           cmd_load, cmd_fcw, cmd_ctrl, cmd_taps,
-    output reg  [63:0]   pay,
+    output reg           cmd_load, cmd_fcw, cmd_ctrl, cmd_taps, cmd_det, cmd_lock,
+    output reg  [127:0]  pay,
     output reg           ack_req,
     output reg  [7:0]    ack_type,
     output reg  [7:0]    err
@@ -62,6 +63,8 @@ module proto_rx #(parameter FW = 16, TIMEOUT_BITS = 22) (
             8'd3: len_ok = (in_data == 8'd3);
             8'd5: len_ok = (in_data == 8'd0);
             8'd6: len_ok = (in_data == 8'd1);
+            8'd7: len_ok = (in_data == 8'd15);
+            8'd8: len_ok = (in_data == 8'd1);
             8'd4: begin
                 len_ok    = (in_data != 8'd0);
                 len_nobuf = len_ok && ({{(FW-9){1'b0}}, len_in} > buf_free);
@@ -73,6 +76,7 @@ module proto_rx #(parameter FW = 16, TIMEOUT_BITS = 22) (
     always @(posedge clk) begin
         commit <= 1'b0;  abort <= 1'b0;  ack_d <= 1'b0;  ack_req <= ack_d;
         cmd_load <= 1'b0; cmd_fcw <= 1'b0; cmd_ctrl <= 1'b0; cmd_taps <= 1'b0;
+        cmd_det <= 1'b0; cmd_lock <= 1'b0;
         ep <= 8'd0;
 
         if (rst) begin
@@ -80,7 +84,7 @@ module proto_rx #(parameter FW = 16, TIMEOUT_BITS = 22) (
             err   <= 8'd0;
             ack_d <= 1'b0;
             idle  <= 0;
-            pay   <= 64'd0;
+            pay   <= 128'd0;
             ack_type <= 8'd0;
         end else begin
             idle <= in_valid ? {TIMEOUT_BITS{1'b0}} : idle + 1'b1;
@@ -110,7 +114,7 @@ module proto_rx #(parameter FW = 16, TIMEOUT_BITS = 22) (
                 PAY: begin
                     xr  <= xr ^ in_data;
                     cnt <= cnt - 1'b1;
-                    if (!is_data) pay <= {pay[55:0], in_data};
+                    if (!is_data) pay <= {pay[119:0], in_data};
                     if (cnt == 9'd1) state <= CHK;
                 end
                 CHK: begin
@@ -124,6 +128,8 @@ module proto_rx #(parameter FW = 16, TIMEOUT_BITS = 22) (
                             8'd3: cmd_ctrl <= 1'b1;
                             8'd4: commit   <= 1'b1;
                             8'd6: cmd_taps <= 1'b1;
+                            8'd7: cmd_det  <= 1'b1;
+                            8'd8: cmd_lock <= 1'b1;
                             default: ;
                         endcase
                     end else begin

@@ -13,11 +13,13 @@ sys.path.insert(0, str(ROOT / "python"))
 import protocol as P  # noqa: E402
 
 CPB, BUF_AW = 8, 12
+DETECTOR = [f"rtl/{m}.v" for m in ("detector_regs", "detector_channel", "window_accum", "sqm_engine",
+                                    "tap_controller", "seq_mul", "seq_div", "seq_sqrt")]
 SOURCES = ["rtl/spoofguard_top.v", "rtl/uart_rx.v", "rtl/uart_tx.v", "rtl/spoofguard_core.v",
            "rtl/proto_rx.v", "rtl/proto_tx.v", "rtl/sample_buf.v", "rtl/replay_ctrl.v",
            "rtl/correlator_channel.v", "rtl/nco_channel.v", "rtl/phase_acc.v",
            "rtl/ca_code_gen.v", "rtl/carrier_lut.v", "rtl/carrier_mixer.v",
-           "rtl/tap_select.v", "rtl/accum_dump.v"]
+           "rtl/tap_select.v", "rtl/accum_dump.v", *DETECTOR]
 
 
 class Pins:

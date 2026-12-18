@@ -1,7 +1,7 @@
 # FPGA infrastructure (Tang Primer 25K Dock)
 
 Laptop <-> FPGA link, sample buffer, playback engine and board top level around
-`correlator_channel.v`. One tracking channel. Status: **verified in simulation and through
+`correlator_channel.v` and the spoofing detector. One tracking channel. Status: **verified in simulation and through
 synthesis/place-and-route; not yet run on the physical board** (it was not connected).
 
 ```
@@ -17,16 +17,17 @@ laptop (host/play.py) --UART--> uart_rx -> proto_rx -> sample_buf (BSRAM) -> rep
 | `rtl/proto_rx.v`, `proto_tx.v` | frame parser / framer (checksum, length checks, timeout, sticky errors) |
 | `rtl/sample_buf.v` | 32 KiB byte ring buffer in block RAM; commit/abort so bad frames never play |
 | `rtl/replay_ctrl.v` | releases samples, 2-deep FCW queue applied at period boundaries, stalls |
-| `rtl/spoofguard_core.v` / `spoofguard_top.v` | byte-level core / board top (pins, reset) |
+| `rtl/detector_regs.v` | host-programmed detector settings (DETCFG / LOCK) |
+| `rtl/spoofguard_core.v` / `spoofguard_top.v` | byte-level core (also holds `detector_channel`) / board top (pins, reset) |
 | `rtl/bringup_top.v` | UART echo + button -> 0x55, no correlator (board check) |
 | `host/protocol.py`, `fpga_link.py`, `play.py`, `bringup.py`, `fake_fpga.py` | host side |
 | `constraints/tangprimer25k.cst`, `fpga/build.py` | pins, build script |
 
 Protocol (frame = `A5 | TYPE | LEN | PAYLOAD | CHK`, CHK = XOR of TYPE..PAYLOAD):
 host->FPGA `1 LOAD[prn,taps]`, `2 FCW[code32,carr32]`, `3 CTRL[flags,rate16]` (flags: play, lockstep,
-flush, clear-errors), `4 DATA[<=255 B = 510 samples]`, `5 PING`, `6 TAPS[mask]`;
+flush, clear-errors), `4 DATA[<=255 B = 510 samples]`, `5 PING`, `6 TAPS[mask]`, `7 DETCFG[15 B]`, `8 LOCK[1 B]`;
 FPGA->host `0x80 ACK` (last type, status, error flags, free buffer bytes, results sent) after every
-frame, and `0x82 RESULT` (seq, tap mask, 7 I and 7 Q sums, 16-bit signed) per period. A sample is
+frame, and `0x82 RESULT` (seq, tap mask, 7 I and 7 Q sums, 16-bit signed) per period, and `0x84 DETECT` (flags, CUSUM U and D) per detector window. A sample is
 `{I[1:0],Q[1:0]}`, two per byte, first in the high nibble. Details are in the file headers.
 
 ## The period-boundary signal (`period_next`)
@@ -52,6 +53,21 @@ NCO are compared with an independent `NcoChannel` model (consecutive samples, `r
 feed for irregular gaps, and a host slower than a period), and every result is compared bit for bit
 with `HwTracker`. Deleting the held flag from `period_next` makes all three end-to-end tests fail.
 
+## Detector integration
+
+`detector_channel` only reads the dumps (I sums) and never touches samples or FCWs, so tracking cannot be
+disturbed by it. It is **off after reset** (`det_en=0`, manual taps from LOAD/TAPS), so comms and correlation
+can be validated on their own. `DETCFG` sets run / adaptive / lock / power-trigger / mode, the thresholds
+and `p_min`, and restarts the detector; `LOCK` only updates the lock flag. With run=1, adaptive=0 the
+detector watches (DETECT frames, alarms) while the host's taps stay in force; with adaptive=1 it drives
+`tap_en` (3 taps = `0x2A`, 7 taps = `0x7F`). ACK status bit 7 latches any alarm (cleared by clear-errors or a
+restart). The detector's window sizes are build parameters (`--det-win`, ... in `fpga/build.py`, defaults
+1000/5/10/5/2) and the host model must use the same values.
+
+Reset is `rst | cmd_load | load | restart | ~det_en`. The early `cmd_load` matters: the correlator latches
+`tap_en` when the load takes effect, so the detector must already be back at its fresh initial tap set; with
+only `rst | load` a second LOAD makes the first period run on the stale 3-tap set (found by mutation test).
+
 ## Build and program
 
 ```
@@ -73,22 +89,22 @@ suspect (`CLKS_PER_BIT`).
 
 ## Results
 
-Simulation (Icarus + cocotb, `python -m pytest tb host`, 34 tests): UART loopback, framing error, glitch,
+Simulation (Icarus + cocotb, `python -m pytest tb host python`, 180 tests including the detector session's): UART loopback, framing error, glitch,
 +-4 % baud, reset; every protocol error and recovery; bit-exact period results against `HwTracker`;
 button/echo bring-up; pin-level top with real UART timing. Host: codec, parser resync, closed-loop replay
-against `host/fake_fpga.py`. The existing 12 RTL tests still pass.
+against `host/fake_fpga.py`. The existing RTL tests still pass. `tb/test_core_detector.py` compares every DETECT frame with `HwDetector` fed the RTL's own dumps, checks tracking stays bit-exact, the 3/7-tap switch, tap_en never changing near a dump, alarms reaching the host, and a reload.
 
 Synthesis and place-and-route (nextpnr 0.11.1, GW5A-LV25MG121, target 50 MHz, **estimates, no sign-off**):
 
 | | `spoofguard_top` | `bringup_top` |
 |---|---|---|
-| LUT4 | 2080 / 23040 (9 %) | 187 (<1 %) |
-| Flip-flops | 1446 / 23040 (6 %) | 105 |
-| ALU (adders) | 530 / 17280 (3 %) | - |
+| LUT4 | 6280 / 23040 (27 %) (2080 before the detector) | 187 (<1 %) |
+| Flip-flops | 3533 / 23040 (15 %) | 105 |
+| ALU (adders) | 1972 / 17280 (11 %) | - |
 | Block RAM | 16 / 56 (28 %) = the 32 KiB sample buffer | 0 |
-| Estimated Fmax | 87.7-94.9 MHz (varies by run); passes 50 MHz | 185 MHz |
+| Estimated Fmax | 75.6 MHz; passes 50 MHz | 185 MHz |
 
-The critical path is in `proto_tx` (frame byte mux), not the correlator. One benign nextpnr warning:
+The critical path is now in the detector (`sqm_engine` division path); Fmax is about 50 % above the 50 MHz target. No multipliers are used. One benign nextpnr warning:
 a dedicated-routing fallback on the button net.
 
 ## Throughput (clearly two different things)
@@ -112,4 +128,4 @@ a dedicated-routing fallback on the button net.
 * Host streaming is stop-and-wait per 255 B frame (simple, correct); fine at 115200, costs efficiency at
   2 Mbaud. ACKs may merge if two commands arrive within one ACK time.
 * XOR checksum (1 byte) is weak against burst errors; fine for a point-to-point USB UART.
-* `tap_en` is set by LOAD/TAPS; the detector session's `detector_channel` will drive it later.
+* The detector integration is simulation-only. Hardware test order: programming, UART, buffered playback, correlator vs Python, detection, adaptive 3/7 taps.

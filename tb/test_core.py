@@ -25,10 +25,12 @@ from hw_tracker import HwTracker, code_word  # noqa: E402
 from tracking import CHIP_RATE  # noqa: E402
 
 BUF_AW, TIMEOUT_BITS = 13, 10
+DETECTOR = [f"rtl/{m}.v" for m in ("detector_regs", "detector_channel", "window_accum", "sqm_engine",
+                                    "tap_controller", "seq_mul", "seq_div", "seq_sqrt")]
 SOURCES = ["rtl/spoofguard_core.v", "rtl/proto_rx.v", "rtl/proto_tx.v", "rtl/sample_buf.v",
            "rtl/replay_ctrl.v", "rtl/correlator_channel.v", "rtl/nco_channel.v",
            "rtl/phase_acc.v", "rtl/ca_code_gen.v", "rtl/carrier_lut.v", "rtl/carrier_mixer.v",
-           "rtl/tap_select.v", "rtl/accum_dump.v"]
+           "rtl/tap_select.v", "rtl/accum_dump.v", *DETECTOR]
 TX_BYTE_CLKS = 12          # the stand-in UART transmitter is busy this long per byte
 
 
@@ -36,7 +38,7 @@ class Rig:
     def __init__(self, dut):
         self.dut = dut
         self.parser = P.Parser()
-        self.acks, self.results, self.sampled, self.times = [], [], [], []
+        self.acks, self.results, self.sampled, self.times, self.detects = [], [], [], [], []
         self.stall_clocks = self.tick = 0
 
     async def start(self):
@@ -58,7 +60,7 @@ class Rig:
             await FallingEdge(d.clk)
             if int(d.tx_valid.value):
                 for obj in self.parser.feed(bytes([int(d.tx_data.value)])):
-                    (self.acks if isinstance(obj, P.Ack) else self.results).append(obj)
+                    {P.Ack: self.acks, P.Result: self.results, P.Detect: self.detects}[type(obj)].append(obj)
                 d.tx_ready.value = 0
                 await ClockCycles(d.clk, TX_BYTE_CLKS)
                 await FallingEdge(d.clk)
@@ -74,13 +76,15 @@ class Rig:
             for _ in range(idle):
                 await FallingEdge(d.clk)
 
-    async def cmd(self, data, timeout=4000):
-        """Send a frame and return the ACK it triggers."""
+    async def cmd(self, data, timeout=4000, want_type=None):
+        """Send a frame and return the ACK it triggers (the first new ACK, or the first
+        new one for `want_type`, so a late ACK of an earlier frame is not mistaken for it)."""
         n = len(self.acks)
         await self.send(data)
         for _ in range(timeout):
-            if len(self.acks) > n:
-                return self.acks[-1]
+            for ack in self.acks[n:]:
+                if want_type is None or ack.last_type == want_type:
+                    return ack
             await FallingEdge(self.dut.clk)
         raise AssertionError("no ACK")
 
@@ -95,6 +99,7 @@ class Rig:
         await FallingEdge(d.clk)
         self.acks.clear()
         self.results.clear()
+        self.detects.clear()
 
     def watch_samples(self):
         cocotb.start_soon(self._watch())
@@ -250,7 +255,8 @@ def make_signal(prn, periods, seed):
     return ic, qc, iv, qv
 
 
-async def run_e2e(dut, rig, prn, periods, rate, trickle, seed, answer_delay=0):
+async def run_e2e(dut, rig, prn, periods, rate, trickle, seed, answer_delay=0, pre=None,
+                  on_result=None, masked=False):
     ic, qc, iv, qv = make_signal(prn, periods, seed)
     import numpy as np
     tr = RecTracker(prn, 0.0, 0.0)
@@ -259,6 +265,8 @@ async def run_e2e(dut, rig, prn, periods, rate, trickle, seed, answer_delay=0):
     assert len(rows) >= periods - 1
     payload = P.pack_samples(ic, qc)
 
+    if pre:
+        await pre()                                     # e.g. detector settings, before LOAD
     await rig.cmd(P.load(prn, 0x7F))
     await rig.cmd(P.ctrl(flush=True, lockstep=True, rate=rate, clr_err=True))
     await rig.cmd(P.fcw(*tr.fcws[0]))
@@ -273,10 +281,15 @@ async def run_e2e(dut, rig, prn, periods, rate, trickle, seed, answer_delay=0):
     frames = P.data_frames(payload)
     if trickle:
         frames = [P.frame(P.DATA, payload[k:k + chunk]) for k in range(0, len(payload), chunk)]
-    sent = 0
-    for _ in range(2):                                   # some data before starting
-        await rig.send(frames[sent], idle)
-        sent += 1
+    sent, free = 0, 1 << BUF_AW
+    if trickle:
+        for _ in range(2):                               # a little data before starting
+            await rig.send(frames[sent], idle)
+            sent += 1
+    else:                                                # fill the buffer first, like play.py
+        while sent < len(frames) and free >= len(frames[sent]):
+            free = (await rig.cmd(frames[sent], want_type=P.DATA)).free
+            sent += 1
     await rig.cmd(P.ctrl(play=True, lockstep=True, rate=rate))
 
     answered, clocks = 0, 0
@@ -284,13 +297,21 @@ async def run_e2e(dut, rig, prn, periods, rate, trickle, seed, answer_delay=0):
         if answered < len(rig.results):                  # RESULT k in: send FCW for period k+2
             k = answered
             answered += 1
+            if on_result:
+                await on_result(k)
             if k + 2 < len(tr.fcws):
                 if answer_delay:                         # a slow host: longer than a period
                     await ClockCycles(dut.clk, answer_delay)
                 await rig.send(P.fcw(*tr.fcws[k + 2]))
-        elif sent < len(frames):
-            await rig.send(frames[sent], idle)
+        elif sent < len(frames) and (trickle or free >= len(frames[sent])):
+            if trickle:
+                await rig.send(frames[sent], idle)
+            else:
+                free = (await rig.cmd(frames[sent], want_type=P.DATA)).free
             sent += 1
+        elif sent < len(frames) and rig.acks[-1].free > free:    # playback made room
+            free = rig.acks[-1].free
+            await FallingEdge(dut.clk)
         else:
             await FallingEdge(dut.clk)
         clocks += 1
@@ -299,9 +320,14 @@ async def run_e2e(dut, rig, prn, periods, rate, trickle, seed, answer_delay=0):
     assert len(rig.results) == len(rows), f"{len(rig.results)} results, model has {len(rows)}"
     for k, (res, row) in enumerate(zip(rig.results, rows)):
         taps = row[5:]
-        assert res.seq == k and res.sum_en == 0x7F
-        assert res.i == [int(t.real) for t in taps] and res.q == [int(t.imag) for t in taps], \
-            f"period {k}: I {res.i} vs {[int(t.real) for t in taps]}"
+        want_i, want_q = [int(t.real) for t in taps], [int(t.imag) for t in taps]
+        if masked:       # adaptive taps: enabled taps match the 7-tap model, disabled read 0
+            want_i = [v if res.sum_en >> n & 1 else 0 for n, v in enumerate(want_i)]
+            want_q = [v if res.sum_en >> n & 1 else 0 for n, v in enumerate(want_q)]
+        else:
+            assert res.sum_en == 0x7F
+        assert res.seq == k
+        assert res.i == want_i and res.q == want_q, f"period {k}: I {res.i} vs {want_i}"
     assert rig.parser.bad == 0
     ack = await rig.cmd(P.ping())
     assert ack.err == 0, ack.errors
