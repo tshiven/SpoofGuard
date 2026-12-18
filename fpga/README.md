@@ -119,6 +119,46 @@ a dedicated-routing fallback on the button net.
   the return path carries easily. `host/play.py` prints the achieved rate; the fake board is not a speed
   measurement.
 
+## Reproducing
+
+Needs Python 3.12 with `pip install -r requirements.txt` (cocotb 2.1, pyserial, numpy, pytest) and the
+OSS CAD Suite (tested with build 20261216: iverilog 14, yosys 0.72, nextpnr-himbaechel 0.11.1, openFPGALoader
+1.2.0, verilator). Set `OSS_CAD_SUITE` if it is not in `~/oss-cad-suite`. From the repo root:
+
+```
+python -m pytest tb host python     # 181 tests in about 4 minutes
+python fpga/build.py                # about 3 minutes; prints nothing, see build/nextpnr.log
+```
+
+`data/` (TEXBAT recordings and derived tracking files) is not in git. Without it everything still runs, but
+two checks log a warning and return without testing anything: `real_recording` in
+`tb/test_detector_channel.py` and `tb/test_detector_spoofed.py` (real clean and spoofed dumps through the
+RTL detector). A clean checkout therefore reports "passed" for them without exercising them.
+
+## Known limitations
+
+* **No physical FPGA validation yet.** Pins, the 50 MHz clock, UART direction, programming, and every
+  timing number below are from documentation and open-source tool estimates. Nothing was measured on a board.
+* Fractional code-phase preload is **not** implemented (deferred), so tracking starts at phase 0.
+* UART replay is far slower than real time (about 1 % at 115200 baud, about 19 % at 2 Mbaud, if the
+  BL616 supports it). The correlator itself can take 1 sample per clock.
+* Spoofing evaluation is limited: detector thresholds were calibrated and evaluated on the TEXBAT
+  recordings (clean, ds2, ds3) with a handful of satellites. There is no independent test set and false-alarm
+  data is thin (see `python/evaluate_detector.py`). Hardware agreement was tested against the bit-exact
+  Python model, which says nothing about detection quality on other recordings.
+* "3-tap saves power" means fewer accumulators toggle (switching activity). It was **not** measured as
+  physical power.
+* Timing is nextpnr's estimate at one seed, not sign-off. Build artefacts are not committed.
+
+## Hardware validation checklist (to do, in this order)
+
+1. Program `bringup_top`; button press shows `0x55`; echo works (confirms clock, baud, pins, driver).
+2. UART link with `spoofguard_top`: PING/ACK, checksum and length error handling, ACK free-space counter.
+3. Buffered playback: load a DATA stream, play, check results arrive and the buffer drains.
+4. Correlator results vs the Python reference (`host/play.py ... --from-val`): must be bit-exact.
+5. Detector on hardware: DETCFG run=1 adaptive=0, compare DETECT frames with `HwDetector` on clean and ds2/ds3.
+6. Adaptive 3/7-tap operation: DETCFG adaptive=1, check `sum_en` follows the detector and results stay exact.
+
 ## Limitations / next
 
 * Not run on hardware; board clock, pin directions and programming are from documentation only.

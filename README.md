@@ -32,3 +32,16 @@ bits must. Each run also tracks a code that no satellite sends, which must not l
 - [Acquisition: one satellite found, one not](plots/acquisition_found_missing.png)
 - PRN 23 tracking: [clean](plots/tracking_clean_prn23.png), [ds2](plots/tracking_ds2_prn23.png), [ds3](plots/tracking_ds3_prn23.png)
 - Peak-shape metrics and Prompt power for clean, ds2 and ds3: [all satellites](plots/sqm_all.png), and one plot per satellite in `plots/sqm_prnNN.png`
+
+## FPGA accelerator (simulation-verified, not yet on hardware)
+
+Verilog for one tracking channel plus the spoofing detector, a UART link and a host replay tool for the
+Tang Primer 25K. See [fpga/README.md](fpga/README.md) for the architecture, protocol, build, the
+hardware bring-up order and the known limitations.
+
+| Step | Command |
+|---|---|
+| Setup | `pip install -r requirements.txt`, plus the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) (iverilog, yosys, nextpnr, verilator) |
+| All tests | `python -m pytest tb host python` (RTL cocotb tests, host tests, Python model tests) |
+| Lint | `cd tb && python lint.py --top-module spoofguard_top ../rtl/*.v` |
+| Bitstream | `python fpga/build.py` |
