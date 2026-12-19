@@ -130,10 +130,10 @@ python -m pytest tb host python     # 181 tests in about 4 minutes
 python fpga/build.py                # about 3 minutes; prints nothing, see build/nextpnr.log
 ```
 
-`data/` (TEXBAT recordings and derived tracking files) is not in git. Without it everything still runs, but
-two checks log a warning and return without testing anything: `real_recording` in
-`tb/test_detector_channel.py` and `tb/test_detector_spoofed.py` (real clean and spoofed dumps through the
-RTL detector). A clean checkout therefore reports "passed" for them without exercising them.
+`data/` (TEXBAT recordings and derived tracking files) is not in git. Two tests need it and are reported as
+**skipped** (not passed) when it is missing: `real_recording` in `tb/test_detector_channel.py` (a cocotb skip, shown
+in the simulator summary and as a log warning) and `tb/test_detector_spoofed.py` (a pytest skip). They run the real
+clean and spoofed dumps through the RTL detector, so the detector claim needs `data/` present.
 
 ## Known limitations
 

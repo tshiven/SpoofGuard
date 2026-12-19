@@ -5,11 +5,12 @@ comparison (RTL vs HwDetector, every window) runs on a slice of the ds3 recordin
 (PRN 7): the detector learns on the clean part, then sees the attack onset (about
 116 s), in adaptive mode. The model must
 raise alarms in the slice, so a detector that never fires cannot pass.
-Needs data/val_ds3_hw_prn07.npz (not in git; skipped with a log message if missing).
+Needs data/val_ds3_hw_prn07.npz (TEXBAT-derived, not in git); without it the test is skipped.
 """
 import sys
 
 import numpy as np
+import pytest
 
 import cocotb
 from cocotb.clock import Clock
@@ -26,9 +27,6 @@ FIRST, WINDOWS = 74_000, 62             # 5 settle + 32 learn + 25 run windows, 
 
 @cocotb.test()
 async def ds3_alarms_match_model(dut):
-    if not PATH.exists():
-        dut._log.warning(f"{PATH} missing: spoofed-data check NOT run")
-        return
     with np.load(PATH) as f:
         I = f["I"][FIRST:FIRST + 1000 * (5 + WINDOWS)].astype(int)
     bench = Bench(dut, Registers(mode="adaptive", p_min=1000), 9)
@@ -42,6 +40,8 @@ async def ds3_alarms_match_model(dut):
     assert any(g["mode7"] for g in got)
 
 
+@pytest.mark.skipif(not PATH.exists(),
+                    reason=f"TEXBAT-derived recording {PATH.name} is missing (data/ is not in git)")
 def test_detector_spoofed():
     run("detector_channel", SOURCES, "test_detector_spoofed",
         parameters={"WIN": 1000, "SETTLE": 5, "SCAN": 10, "DWELL": 5, "PERSIST": 2})

@@ -11,6 +11,7 @@ Compared per window: phase, validity, window and next tap mode, every metric X,
 exceed/suspicion/CUSUM flags, both alarms, CUSUM U and D. Also checked: the engine
 finishes within the 2047-clock budget, and overrun when dumps come too fast.
 """
+import logging
 import os
 import random
 import sys
@@ -256,13 +257,19 @@ async def overrun_when_dumps_too_fast(dut):
     assert int(dut.overrun.value) == 1
 
 
-@cocotb.test()
+REAL = ROOT / "data" / "val_clean300_hw_prn13.npz"
+REAL_ONLY_WIN1000 = int(os.environ.get("PARAM_WIN", "0")) == 1000
+if REAL_ONLY_WIN1000 and not REAL.exists():
+    logging.getLogger("cocotb").warning(
+        "real_recording SKIPPED: TEXBAT-derived %s is missing (data/ is not in git)", REAL.name)
+
+
+@cocotb.test(skip=not (REAL_ONLY_WIN1000 and REAL.exists()))
 async def real_recording(dut):
-    """45 s of real 2-bit TEXBAT tracking dumps (PRN 13), 1000-dump windows."""
+    """45 s of real 2-bit TEXBAT tracking dumps (PRN 13), 1000-dump windows.
+    Skipped for the small test windows, and when the TEXBAT-derived data is missing."""
     p = params()
-    path = ROOT / "data" / "val_clean300_hw_prn13.npz"
-    if p["WIN"] != 1000 or not path.exists():
-        return
+    path = REAL
     with np.load(path) as f:
         I = f["I"][5000:5000 + 1000 * (p["SETTLE"] + 32 + 8)].astype(int)
     bench = Bench(dut, Registers(mode="adaptive", p_min=1000), 8)
