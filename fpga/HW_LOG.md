@@ -158,3 +158,32 @@ a comment does not change the netlist. Suite: `host/hw_suite.py`; results `fpga/
   ds3 attack segments (matched-power attack). Bit-exactness does not depend on this.
 * **Stage 5 passed.**
 * Full regression after the Stage 4–5 host changes and the comment fix: `pytest tb host python` **182 passed** (8 min 5 s).
+
+## 2026-12-21/22: Stage 6, detector on the board: PASSED
+
+* Bitstream for fast coverage: `spoofguard_top` with `--cpb 25 --det-win 100` (0.1 s windows; settle 5, learn 32, scan
+  10, dwell 5, persist 2 unchanged): estimated Fmax 74.7 MHz, LUT4 6272, DFF 3522. Production config (WIN 1000) is
+  the Stage 4 bitstream.
+* Smoke test (WIN 100, clean300 PRN 13 from 60 s, 8 windows = 800 periods, 50 s): 8/8 DETECT frames equal to
+  HwDetector fed the FPGA's own dumps; every DETECT arrived between its window's last RESULT and the next one;
+  tracking bit-exact; 0 retries.
+* First attempt at the three WIN 100 cases was cut at 21:49 when the laptop went to sleep (System event 42): USB
+  dropped, so COM4 writes failed ("Access is denied"). No case had finished. Fix: the test script now holds a
+  per-process "system required" request while it runs (no settings changed). The lid must stay open.
+* Runs (2026-12-22, measured): the detector was enabled in always-7 mode, and each case kept the full calibration history,
+  5 settle windows plus 32 learning windows. Each case began on clean signal before the attack. Every DETECT frame
+  matched HwDetector field by field: phase, ok, mode, shape and power flags, excess counters, suspicion, U, D and overrun.
+  HwDetector was fed the FPGA's own RESULT dumps. Every DETECT arrived in its window's slot (timing_ok). The correlator
+  stayed bit-exact, with 0 retries and no overrun.
+
+  | WIN | case | windows (run) | alarm windows | first alarm | DETECT match | time |
+  |---|---|---|---|---|---|---|
+  | 100 | clean300 PRN 13 from 60 s | 45 (8) | 0 | none | 45/45 | 274 s |
+  | 100 | ds2 PRN 7 from 106 s | 47 (10) | 5 (all power) | window 42, 110.3 s | 47/47 | 286 s |
+  | 1000 | ds3 PRN 7 from 79 s | 42 (5) | 4 (4 power, 1 shape) | window 38, 118.0 s | 42/42 | 2954 s |
+
+* What is measured: the hardware decisions, the timing and the match with the model. What is inferred: that the alarms
+  are caused by the attack. That rests on the TEXBAT onsets (ds2 about 110 s, ds3 about 116 s) and on 0 alarms on clean
+  data. It covers one PRN per scenario and short run phases, so it is not a false-alarm-rate statistic.
+* The runs were shortened on purpose: fewer run windows after learning. The ds3 run at WIN 100 was dropped,
+  because ds3 is covered in the production config (WIN 1000). Results are in `hw_results/stage6_detect.jsonl`.

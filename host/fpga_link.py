@@ -40,6 +40,7 @@ class FpgaLink:
         self.ack_timeout, self.frame_timeout, self.retries = ack_timeout, frame_timeout, retries
         self.parser = P.Parser()
         self.acks, self.results, self.detects = [], [], []
+        self.detect_at = []         # results received before each DETECT (stream order)
         self.bytes_out = self.bytes_in = 0
         self.ctrl_state = dict(play=False, lockstep=True, rate=1)
         self.last = None            # latest ACK, and whether the FPGA was quiet when it was sent
@@ -67,6 +68,8 @@ class FpgaLink:
                 self._lose_next_ack = False             # injected: pretend it never came
                 self.stats["injected_lost_ack"] += 1
                 continue
+            if isinstance(obj, P.Detect):
+                self.detect_at.append(len(self.results))
             {P.Ack: self.acks, P.Result: self.results, P.Detect: self.detects}[type(obj)].append(obj)
 
     def write(self, data):

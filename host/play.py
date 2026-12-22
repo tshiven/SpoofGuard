@@ -64,7 +64,7 @@ def build_reference(i, q, prn, shift, doppler, periods, tap_en=0x7F):
     return tr, pack(i[start:need], q[start:need]), rows
 
 
-def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, log=print):
+def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, log=print, detcfg=None):
     """Drive one tracking run on `link` (FpgaLink). Returns stats; raises on mismatch.
 
     Order per result k: verify it, top the buffer up (the FPGA is then stalled at the
@@ -73,6 +73,8 @@ def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, 
     t0 = time.time()
     link.ping()
     link.command(P.load(prn, tap_en))
+    if detcfg:                                              # after LOAD: it restarts the detector
+        link.command(detcfg)
     link.ctrl(play=False, lockstep=True, rate=rate, flush=True, clr_err=True)
     link.fcw(*tr.fcws[0])
     link.fcw(*tr.fcws[1])
