@@ -1,0 +1,70 @@
+{
+ "kind": "SIMULATED RTL switching activity (Icarus, zero-delay VCD toggle count); not power, not a board measurement",
+ "rtl_blobs": {
+  "correlator_channel": "49572974155a3e462d12f6b17f8bfabdeb26fe59",
+  "nco_channel": "ef6c9acbe4695fb523845a770c2c793332ce02e8",
+  "phase_acc": "d9d41fcd7ae1193595261b66fe50177b3c45d1e7",
+  "ca_code_gen": "71398080ab437e49725f3991963d2d805667a499",
+  "carrier_lut": "29182e75ce50fd71555fdd8cf39077834dc49d0d",
+  "carrier_mixer": "39b348eb20e86e4549fbb1647788e2ea42480e17",
+  "tap_select": "310c488c58708b9ae137c4ef6992c1d9f9b4ccff",
+  "accum_dump": "20bb1b8f250e9646034e08d5342eab2c7d02cf71"
+ },
+ "generated_on_commit": "c8a0621e3a6d7904e3b2c350538e5c73aafc0a4e",
+ "stimulus": {
+  "rec": "clean300",
+  "prn": 13,
+  "start_ms": 60000,
+  "periods": 10,
+  "samples": 20544,
+  "code_fcw": 2145388974,
+  "carr_fcw": 3816051
+ },
+ "results": {
+  "3-tap (0x2A)": {
+   "by_block": {
+    "channel top / sample regs": 571356,
+    "carrier mixer": 417041,
+    "NCOs + C/A code": 2306274,
+    "acc: other": 626417,
+    "tap select": 56542,
+    "acc: running sums (14 x 16 bit)": 355640,
+    "acc: dumped sums": 331
+   },
+   "total": 4333601,
+   "dumps": 10
+  },
+  "7-tap (0x7F)": {
+   "by_block": {
+    "channel top / sample regs": 571786,
+    "carrier mixer": 417041,
+    "NCOs + C/A code": 2306274,
+    "acc: other": 626421,
+    "tap select": 56542,
+    "acc: running sums (14 x 16 bit)": 832655,
+    "acc: dumped sums": 757
+   },
+   "total": 4811476,
+   "dumps": 10
+  }
+ },
+ "ratio_3_over_7": 0.9006801655043067,
+ "adaptive_estimate": {
+  "clean held-out": {
+   "seven_share": 0.18736988202637053,
+   "channel_vs_always7": 0.9192897111766434,
+   "acc_vs_always7": 0.5344569410798099
+  },
+  "ds2 (whole run)": {
+   "seven_share": 0.7675225537820958,
+   "channel_vs_always7": 0.9769103785176564,
+   "acc_vs_always7": 0.8668173144848302
+  },
+  "ds3 (whole run)": {
+   "seven_share": 0.7309160305343511,
+   "channel_vs_always7": 0.9732746246872275,
+   "acc_vs_always7": 0.8458460110193821
+  }
+ },
+ "note": "ESTIMATED adaptive activity = 7-tap share x simulated 7-tap toggles + (1 - share) x simulated 3-tap toggles; the shares come from modes.json (model simulation). Not a simulation of adaptive mode, not power."
+}

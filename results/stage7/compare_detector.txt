@@ -1,0 +1,35 @@
+Worst |fixed - float| per metric over all clean windows (always 7-tap):
+  dEL 1.53e-05, rEL 1.53e-05, dEM 1.53e-05, rEM 1.52e-05, dVE 1.53e-05, rVE 1.53e-05
+
+Shape thresholds (float calibration): h3 4.157 h7 4.364 suspicion 3.203 CUSUM 14.27. Power: hp = h3 = 4.157
+Power-path raw exceedance on clean calibration windows vs threshold:
+  hp 3.500: 0.0341
+  hp 3.900: 0.0325
+  hp 3.960: 0.0227
+  hp 3.970: 0.0000
+  hp 4.157: 0.0000
+  hp 4.500: 0.0000
+
+=== SHAPE ONLY (fixed point; 'agree' = window shape-alarm agreement with the float detector)
+data       |              always3               |              always7               |              adaptive             
+clean held | FA 2, 7tap   0%, agree 100.0% | FA 2, 7tap 100%, agree 99.9% | FA 2, 7tap  19%, agree 99.9%
+ds2        | 11/11   59s 7tap   0%, agree 100.0% | 11/11   59s 7tap 100%, agree 100.0% | 11/11   51s 7tap  67%, agree 99.5%
+ds3        | 10/10   27s 7tap   0%, agree 100.0% | 10/10   12s 7tap 100%, agree 100.0% | 10/10   10s 7tap  68%, agree 99.9%
+off025     |  4/4     3s 7tap   0%, agree 100.0% |  4/4     3s 7tap 100%, agree 100.0% |  4/4     3s 7tap  72%, agree 100.0%
+off05      |  4/4     1s 7tap   0%, agree 100.0% |  4/4     1s 7tap 100%, agree 100.0% |  4/4     1s 7tap  73%, agree 100.0%
+off10      |  4/4     1s 7tap   0%, agree 100.0% |  4/4     1s 7tap 100%, agree 100.0% |  4/4     1s 7tap  72%, agree 100.0%
+off15      |  2/4    30s 7tap   0%, agree 100.0% |  4/4     2s 7tap 100%, agree 100.0% |  4/4     7s 7tap  58%, agree 100.0%
+drag       |  4/4     4s 7tap   0%, agree 100.0% |  4/4     4s 7tap 100%, agree 100.0% |  4/4     4s 7tap  71%, agree 100.0%
+active tap-sample operations, adaptive vs always-7, clean: 3.75 vs 7 per sample -> 46.4% fewer
+
+=== SHAPE + POWER FLAG (fixed point; 'agree' = window shape-alarm agreement with the float detector)
+data       |              always3               |              always7               |              adaptive             
+clean held | FA 2, 7tap   0% | FA 2, 7tap 100% | FA 2, 7tap  19%
+ds2        | 11/11    2s 7tap   0% | 11/11    2s 7tap 100% | 11/11    2s 7tap  77%
+ds3        | 10/10    5s 7tap   0% | 10/10    5s 7tap 100% | 10/10    5s 7tap  73%
+off025     |  4/4     2s 7tap   0% |  4/4     2s 7tap 100% |  4/4     2s 7tap  72%
+off05      |  4/4     1s 7tap   0% |  4/4     1s 7tap 100% |  4/4     1s 7tap  73%
+off10      |  4/4     1s 7tap   0% |  4/4     1s 7tap 100% |  4/4     1s 7tap  72%
+off15      |  2/4    30s 7tap   0% |  4/4     2s 7tap 100% |  4/4     7s 7tap  58%
+drag       |  4/4     2s 7tap   0% |  4/4     2s 7tap 100% |  4/4     2s 7tap  73%
+active tap-sample operations, adaptive vs always-7, clean: 3.75 vs 7 per sample -> 46.4% fewer
