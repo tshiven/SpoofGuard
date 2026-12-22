@@ -64,8 +64,12 @@ def build_reference(i, q, prn, shift, doppler, periods, tap_en=0x7F):
     return tr, pack(i[start:need], q[start:need]), rows
 
 
-def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, log=print, detcfg=None):
+def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, log=print, detcfg=None,
+                masks=None):
     """Drive one tracking run on `link` (FpgaLink). Returns stats; raises on mismatch.
+
+    masks: adaptive taps (the detector drives them). The FPGA's tap set may then be any of
+    `masks`; the enabled taps must equal the 7-tap model and the disabled ones read 0.
 
     Order per result k: verify it, top the buffer up (the FPGA is then stalled at the
     boundary of period k+2, waiting, so DATA can be checked exactly), then send the FCW
@@ -94,7 +98,12 @@ def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, 
                 raise FpgaError(f"result {checked} missing (got seq {res.seq}): lost on the way back")
             want_i = [int(t.real) for t in row[5:]]
             want_q = [int(t.imag) for t in row[5:]]
-            if res.sum_en != tap_en:
+            if masks:
+                if res.sum_en not in masks:
+                    raise FpgaError(f"period {checked}: FPGA used taps {res.sum_en:#04x}, not one of {masks}")
+                want_i = [v if res.sum_en >> n & 1 else 0 for n, v in enumerate(want_i)]
+                want_q = [v if res.sum_en >> n & 1 else 0 for n, v in enumerate(want_q)]
+            elif res.sum_en != tap_en:
                 raise FpgaError(f"period {checked}: FPGA used taps {res.sum_en:#04x}, expected {tap_en:#04x}")
             if res.i != want_i or res.q != want_q:
                 raise FpgaError(f"period {checked}: FPGA {res.i} / {res.q} != model {want_i} / {want_q}")

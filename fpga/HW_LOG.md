@@ -187,3 +187,41 @@ a comment does not change the netlist. Suite: `host/hw_suite.py`; results `fpga/
   data. It covers one PRN per scenario and short run phases, so it is not a false-alarm-rate statistic.
 * The runs were shortened on purpose: fewer run windows after learning. The ds3 run at WIN 100 was dropped,
   because ds3 is covered in the production config (WIN 1000). Results are in `hw_results/stage6_detect.jsonl`.
+
+## 2026-12-22: Stage 7, adaptive taps on the board: PASSED
+
+* Case: the committed plan's recommended case (`results/stage7/hw_cases.json`), measured on the board: TEXBAT ds3 PRN 6
+  from 71 s, 54,022 periods (54 windows of 1 s, plus 2 dumps skipped at 3->7 switches, plus 20 spare). Production
+  bitstream `spoofguard_top_cpb25.fs` (WIN 1000). Frozen thresholds: h3 4.16, h7 4.36, suspicion 3.20, power 4.16,
+  CUSUM limit 14.27. DETCFG adaptive=1, so the detector drives the correlator's taps. Run with
+  `host/hw_detect.py --stage7`.
+* Results, all measured on the board:
+  * Correlator: every enabled I/Q output was bit-exact with the 7-tap tracking model, and every disabled tap read 0.
+    That is 676,308 enabled outputs out of 756,308.
+  * Tap masks: all 54,022 per-period masks equal the prediction made from the MODEL's own dumps (not the FPGA's),
+    including the two-dump latency of a tap change.
+  * DETECT frames: 54/54 match HwDetector fed the FPGA's dumps, and 54/54 match the committed `hw_cases.json`
+    prediction on every decision field. Timing was OK and nothing overran.
+  * Taps per window: `777777777777777777777777777777777777773333333337377777`, identical to the prediction.
+  * Features exercised:
+    * Scheduled scans in run windows 37 and 47. Each was a single 7-tap window, followed by a return to 3 taps.
+    * A suspicion trigger: window 48 is suspicious, and the switch from 3 to 7 taps happens at window 49.
+    * Dwell: 7 taps were held through window 53 while triggers continued. Dwell expiry was not reached inside the
+      segment.
+    * Alarms: the power alarm from window 49 (121.0 s), and the shape-path z-test alarm from window 50 (122.0 s).
+      Both held to the end. The onset for this satellite is about 119 s.
+  * Tap utilization, measured as the enabled taps the FPGA reported per period:
+    * Whole segment: 0.894. Learning always uses 7 taps, so this is dominated by learning.
+    * Run phase (windows 37-53): 0.664, that is 33.6 % fewer tap-sample operations than always-7 over the same span.
+    * This counts correlator activity. It is not a power measurement.
+  * Replay: 4,024 s for 54 s of signal (1.34 % of real time, 13.7 kB/s payload, 270,969 frames). There was 1
+    retransmission, resolved exactly-once (the correlator outputs stayed bit-exact).
+* Implementation validation only. The case was selected using the model's own predictions (see
+  `results/stage7/hw_cases.md`), so it shows the hardware does what the model does on a sequence that exercises every
+  adaptive feature. It is not an independent detection-rate measurement.
+* Incident: the first attempt (11:24) got no ACK for 5 PINGs right after programming, and no data was sent. COM4 and
+  JTAG were fine, with no sleep event. Reprogramming the same bitstream fixed it. Seen once, root cause unknown;
+  Stage 6 used the same sequence without trouble.
+* Raw data: `hw_results/stage7_adaptive_raw.json.gz` (every RESULT and DETECT frame, DETECT arrival points, predicted
+  masks, link stats) and `hw_results/stage7_adaptive.jsonl`. Plot: `plots/stage7/hw_vs_model_timeline.png`
+  (`host/plot_stage7_hw.py`).
