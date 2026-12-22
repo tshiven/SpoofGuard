@@ -1,4 +1,4 @@
-# Stage 7: adaptive 3/7-tap benchmark (analysis, before the board run)
+# Stage 7: adaptive 3/7-tap benchmark (analysis, prediction and board result)
 
 Four kinds of evidence are kept apart everywhere in this folder and in `plots/stage7/`:
 
@@ -7,7 +7,7 @@ Four kinds of evidence are kept apart everywhere in this folder and in `plots/st
 | **SIMULATION** | Fixed-point detector model (`python/hw_detector.py`, bit-exact with the RTL) on hardware-model tracking results. |
 | **PREDICTED** | The same model on a board-equivalent re-track of a segment: what the board must reproduce. Not yet run on hardware. |
 | **SIMULATED RTL ACTIVITY** | VCD toggle counts from Icarus simulation of the committed RTL. Not power, not a board measurement. |
-| **BOARD** | Physical measurements. None are new here; Stage 6 results are only quoted (from `fpga/HW_LOG.md`, `fpga/hw_results/stage6_detect.jsonl`). |
+| **BOARD** | Physical measurements: the Stage 7 board run (section "Board result"; `fpga/HW_LOG.md`, `fpga/hw_results/stage7_adaptive*.json*`) and Stage 6 results quoted from `fpga/hw_results/stage6_detect.jsonl`. Everything else here was written before the board run. |
 
 Four quantities about cost are also kept apart; only the first three exist in this project:
 
@@ -113,6 +113,24 @@ Requirements for the run (tool changes belong to the hardware session, not made 
 Not needed: always-3 / always-7 runs at 1000 ms (covered by Stage 5 + 6 plus the bit-exact model), a clean false-alarm run (tens of
 windows say nothing about a rate near 0.5 %), and a second satellite.
 
+## Board result (BOARD, 2026-12-22)
+
+The recommended case was run on the Tang Primer 25K with the production bitstream (1000 ms windows), DETCFG adaptive=1 and
+the frozen thresholds (`host/hw_detect.py --stage7`, 54,022 periods, 4,024 s of replay, 1 retransmission resolved exactly once).
+The hardware reproduced the pre-registered prediction completely:
+
+* every enabled I/Q output was bit-exact with the 7-tap tracking model, and disabled taps read 0: 676,308 outputs
+* every per-period tap mask (54,022) equals the prediction, including the dump skipped after each 3->7 switch (2 skipped)
+* every DETECT window (54) equals the prediction in `hw_cases.json` and `HwDetector` fed the FPGA's own dumps; timing OK
+* tap modes `777777777777777777777777777777777777773333333337377777`: scans at windows 37 and 47, trigger at 48 -> 7 taps from
+  49, power alarm at 121.0 s, shape (z-test) alarm at 122.0 s, both held to the end
+* measured active tap share: 0.664 of always-7 in the run phase (34 % fewer tap operations), 0.894 over the whole segment
+  (learning is all 7 taps). That is enabled taps, not power.
+
+Not exercised on the board: dwell expiry, because the triggers continue to the end of the segment (covered in RTL simulation).
+Timeline plot: `plots/stage7/hw_vs_model_timeline.png`. The case was model-selected (see above), so this is implementation
+validation only.
+
 ## Limitations
 
 * **Correlated clean windows.** Within a satellite, consecutive 1 s windows are strongly correlated for the width and amplitude
@@ -133,4 +151,4 @@ windows say nothing about a rate near 0.5 %), and a second satellite.
 * **Detection definition** has no deadline (any alarm after onset counts); the 60 s-deadline counts are given alongside.
 * **The board case is model-selected** (see above): its outcome is not evidence of detection performance.
 * **Board predictions** assume the board's tracking equals `HwTracker` from the segment start (shown bit-exact in Stage 5 for
-  segments up to 300 periods, and in Stage 6 up to 4,700; not yet 54,000) and the detector equals `HwDetector` (Stage 6, 100 ms windows).
+  segments up to 300 periods, in Stage 6 up to 42,000, and in the Stage 7 board run 54,022) and the detector equals `HwDetector` (Stage 6, 100 ms windows).

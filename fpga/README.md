@@ -1,10 +1,11 @@
 # FPGA infrastructure (Tang Primer 25K Dock)
 
 Laptop <-> FPGA link, sample buffer, playback engine and board top level around
-`correlator_channel.v` and the spoofing detector. One tracking channel. Status: **verified in simulation, and on the
-physical board up to correlator verification (Stage 5, 2026-12-21)**: bring-up, UART, protocol, buffered replay and
-bit-exact correlator outputs vs the Python model on clean/ds2/ds3, 3- and 7-tap. The detector and adaptive taps
-have not been run on the board yet. Hardware details and every measurement: [HW_LOG.md](HW_LOG.md).
+`correlator_channel.v` and the spoofing detector. One tracking channel. Status: **verified in simulation and on the
+physical board (Stages 1-7, 2026-12-21/22)**: bring-up, UART, protocol, buffered replay, bit-exact correlator outputs
+on clean/ds2/ds3 with 3 and 7 taps, the detector in watch mode at 0.1 s and 1 s windows, and adaptive 3/7-tap operation
+at 1 s windows. Every board result was compared with the bit-exact Python model. Hardware details and every measurement:
+[HW_LOG.md](HW_LOG.md).
 
 ```
 laptop (host/play.py) --UART--> uart_rx -> proto_rx -> sample_buf (BSRAM) -> replay_ctrl -> correlator_channel
@@ -23,6 +24,7 @@ laptop (host/play.py) --UART--> uart_rx -> proto_rx -> sample_buf (BSRAM) -> rep
 | `rtl/spoofguard_core.v` / `spoofguard_top.v` | byte-level core (also holds `detector_channel`) / board top (pins, reset) |
 | `rtl/bringup_top.v` | UART echo + button -> 0x55, no correlator (board check) |
 | `host/protocol.py`, `fpga_link.py`, `play.py`, `bringup.py`, `fake_fpga.py` | host side |
+| `host/uart_stress.py`, `uart_burst.py`, `hw_suite.py`, `hw_detect.py`, `plot_stage7_hw.py` | board tests (Stages 3, 5, 6-7) and the Stage 7 plot |
 | `constraints/tangprimer25k.cst`, `fpga/build.py` | pins, build script |
 
 Protocol (frame = `A5 | TYPE | LEN | PAYLOAD | CHK`, CHK = XOR of TYPE..PAYLOAD):
@@ -84,7 +86,13 @@ is the FPGA's UART (COM4 here). Undo: uninstall the interface-0 device in Device
 
 Then: (1) `bringup_top` + `python host/bringup.py --port COM4 --button`;
 (2) `spoofguard_top` + `python host/play.py --port COM4 --file data/clean300_2048k_2bit.bin --prn 23 --from-val data/val_clean300_hw_nopre_prn23.npz --periods 100`;
-(3) `python host/hw_suite.py --port COM4` (Stage 5 suite). Pins (clock E2, S1 H11 active-high, UART RX B3, TX C3)
+(3) `python host/hw_suite.py --port COM4` (Stage 5 suite);
+(4) Stage 6, detector in watch mode: build with `--det-win 100` for 0.1 s windows, then
+`python host/hw_detect.py --port COM4 --win 100 --case clean300:13:60:45 --case ds2:7:106:47` (about 10 min). With the
+production build: `--win 1000 --case ds3:7:79:42` (about 50 min);
+(5) Stage 7, adaptive taps (production build): `python host/hw_detect.py --port COM4 --win 1000 --stage7
+results/stage7/hw_cases.json --raw stage7_raw.json.gz` (about 67 min), then `python host/plot_stage7_hw.py stage7_raw.json.gz`.
+Keep the laptop lid open; the script asks Windows not to idle-sleep. Pins (clock E2, S1 H11 active-high, UART RX B3, TX C3)
 and the 50 MHz clock (±4 %, from the 115200 echo) are confirmed on the board.
 
 The debugger holds only ~64 bytes and does not make the PC wait, so `host/fpga_link.py` writes in 32-byte pieces
@@ -93,7 +101,7 @@ effect (no duplicates).
 
 ## Results
 
-Simulation (Icarus + cocotb, `python -m pytest tb host python`, 180 tests including the detector session's): UART loopback, framing error, glitch,
+Simulation (Icarus + cocotb, `python -m pytest tb host python`, 185 tests including the detector and Stage 7 benchmark tests): UART loopback, framing error, glitch,
 +-4 % baud, reset; every protocol error and recovery; bit-exact period results against `HwTracker`;
 button/echo bring-up; pin-level top with real UART timing. Host: codec, parser resync, closed-loop replay
 against `host/fake_fpga.py`. The existing RTL tests still pass. `tb/test_core_detector.py` compares every DETECT frame with `HwDetector` fed the RTL's own dumps, checks tracking stays bit-exact, the 3/7-tap switch, tap_en never changing near a dump, alarms reaching the host, and a reload.
@@ -102,13 +110,15 @@ Synthesis and place-and-route (nextpnr 0.11.1, GW5A-LV25MG121, target 50 MHz, **
 
 | | `spoofguard_top` | `bringup_top` |
 |---|---|---|
-| LUT4 | 6280 / 23040 (27 %) (2080 before the detector) | 187 (<1 %) |
-| Flip-flops | 3533 / 23040 (15 %) | 105 |
-| ALU (adders) | 1972 / 17280 (11 %) | - |
+| LUT4 | 6254 / 23040 (27 %) (2080 before the detector) | 187 (<1 %) |
+| Flip-flops | 3525 / 23040 (15 %) | 105 |
+| ALU (adders) | 1964 / 17280 (11 %) | - |
 | Block RAM | 16 / 56 (28 %) = the 32 KiB sample buffer | 0 |
-| Estimated Fmax | 75.6 MHz; passes 50 MHz | 185 MHz |
+| Estimated Fmax | 67.6 MHz; passes 50 MHz | 185 MHz |
 
-The critical path is now in the detector (`sqm_engine` division path); Fmax is about 50 % above the 50 MHz target. No multipliers are used. One benign nextpnr warning:
+`spoofguard_top` numbers are for the bitstream used on the board (`--cpb 25`, detector WIN 1000). The `--det-win 100`
+build gave 6272 LUT4, 3522 FFs and 74.7 MHz. Fmax moves by several MHz between builds (placement seed and parameters).
+The critical path is in the detector (`sqm_engine` division path). No multipliers are used. One benign nextpnr warning:
 a dedicated-routing fallback on the button net.
 
 ## Throughput (clearly two different things)
@@ -119,7 +129,8 @@ a dedicated-routing fallback on the button net.
 * **UART line rate (theoretical):** a sample is 4 bits, so 8N1 gives `baud/10 * 2` samples/s before the 4 B/259 B
   frame overhead (1.5 %): 115200 baud = 23 kS/s = 1.1 % of real time; 2 Mbaud = 400 kS/s = 19.5 %.
 * **Measured on the board:** 2 Mbaud works electrically (Stage 3), but the debugger limits paced writes to
-  ~40–60 kB/s and the stop-and-wait protocol reaches 17 kB/s = 34 kS/s = **1.65 % of real time** (Stage 4). Real-time input would need about 10 Mbaud. Results are 34 B per ms of signal, which
+  ~40–60 kB/s and the stop-and-wait protocol reaches 17 kB/s = 34 kS/s = **1.65 % of real time** (Stage 4). In the long
+  detector runs it averaged 13.7–15 kB/s (about 1.3–1.4 % of real time; 54 s of signal took 67 min in Stage 7). Real-time input would need about 10 Mbaud. Results are 34 B per ms of signal, which
   the return path carries easily. `host/play.py` prints the achieved rate; the fake board is not a speed
   measurement.
 
@@ -130,7 +141,7 @@ OSS CAD Suite (tested with build 20261216: iverilog 14, yosys 0.72, nextpnr-himb
 1.2.0, verilator). Set `OSS_CAD_SUITE` if it is not in `~/oss-cad-suite`. From the repo root:
 
 ```
-python -m pytest tb host python     # 182 tests in about 8 minutes
+python -m pytest tb host python     # 185 tests in about 21 minutes (with data/ present)
 python fpga/build.py                # about 3 minutes; prints nothing, see build/nextpnr.log
 ```
 
@@ -141,9 +152,18 @@ clean and spoofed dumps through the RTL detector, so the detector claim needs `d
 
 ## Known limitations
 
-* **Partial physical validation.** Bring-up, UART, protocol, buffered replay and bit-exact correlator outputs
-  were measured on the board (HW_LOG.md). Not yet on hardware: the detector and adaptive 3/7-tap operation. Fmax and
-  resource numbers are open-source tool estimates, not measurements.
+* **Board validation means agreement with the model.** Every hardware stage was compared with the bit-exact Python
+  model (HW_LOG.md). The detector board cases were **selected using the model's own predictions**: the Stage 7 case was
+  chosen because the model predicts scans, switches and both alarm types inside it. These runs therefore show that the
+  hardware does exactly what the model does. They are not an independent measurement of detection rate, latency or
+  false alarms, and they cover one satellite per scenario.
+* **Dwell expiry is untested on hardware.** In the Stage 7 segment the triggers continue to the end, so 7 taps are never
+  released after a dwell. That path is covered by `tb/test_tap_controller.py` (random triggers vs a reference model)
+  and the core detector tests in simulation only.
+* **Tap activity is not power.** The 34 % fewer active tap operations measured in the Stage 7 run phase count enabled
+  taps per sample. Simulated switching activity (`results/stage7/switching_activity.md`) gives a much smaller saving
+  for the whole correlator, about 8 % on clean data. No power was measured or estimated.
+* Fmax and resource numbers are open-source tool estimates, not measurements.
 * Fractional code-phase preload is **not** implemented (deferred), so tracking starts at phase 0.
 * Replay is far slower than real time. Measured with the real protocol at 2 Mbaud: 17 kB/s of samples = **1.65 %
   of real time**. Limited by the debugger (~64 B buffer, no flow control) and the stop-and-wait ACK round trip (~6 ms),
@@ -156,7 +176,7 @@ clean and spoofed dumps through the RTL detector, so the detector claim needs `d
   physical power.
 * Timing is nextpnr's estimate at one seed, not sign-off. Build artefacts are not committed.
 
-## Hardware validation checklist (1–4 done 2026-12-21, see HW_LOG.md)
+## Hardware validation checklist (all done 2026-12-21/22, see HW_LOG.md)
 
 1. Program `bringup_top`; button press shows `0x55`; echo works (confirms clock, baud, pins, driver).
 2. UART link with `spoofguard_top`: PING/ACK, checksum and length error handling, ACK free-space counter.
@@ -173,4 +193,4 @@ clean and spoofed dumps through the RTL detector, so the detector claim needs `d
 * Host streaming is stop-and-wait per 255 B frame (simple, provably duplicate-free); this, not the baud rate, sets
   the throughput. ACKs may merge if two commands arrive within one ACK time.
 * XOR checksum (1 byte) is weak against burst errors; fine for a point-to-point USB UART.
-* The detector integration is so far simulation-only on the detection side (it was kept off for Stages 4–5).
+* The detector was off for Stages 4–5 and validated on the board in Stages 6–7 (watch mode and adaptive mode).
