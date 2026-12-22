@@ -53,9 +53,9 @@ def pack(i, q):
     return ((nib[0::2] << 4) | nib[1::2]).astype(np.uint8).tobytes()
 
 
-def build_reference(i, q, prn, shift, doppler, periods):
+def build_reference(i, q, prn, shift, doppler, periods, tap_en=0x7F):
     """Run the software model; returns (tracker, sample bytes to play, rows to expect)."""
-    tr = RecTracker(prn, shift, doppler, preload=False)   # the RTL starts the code at phase 0
+    tr = RecTracker(prn, shift, doppler, preload=False, tap_en=tap_en)   # the RTL starts the code at phase 0
     tr.process(i, q)
     rows = tr.rows[:periods]
     assert len(rows) == periods, f"recording too short: {len(tr.rows)} periods"
@@ -65,45 +65,64 @@ def build_reference(i, q, prn, shift, doppler, periods):
 
 
 def run_session(link, tr, payload, rows, prn, rate=1, tap_en=0x7F, timeout=600, log=print):
-    """Drive one tracking run on `link` (FpgaLink). Returns stats; raises on mismatch."""
+    """Drive one tracking run on `link` (FpgaLink). Returns stats; raises on mismatch.
+
+    Order per result k: verify it, top the buffer up (the FPGA is then stalled at the
+    boundary of period k+2, waiting, so DATA can be checked exactly), then send the FCW
+    for period k+2. Every DATA and FCW goes through FpgaLink's exactly-once path."""
     t0 = time.time()
     link.ping()
     link.command(P.load(prn, tap_en))
-    link.command(P.ctrl(play=False, lockstep=True, flush=True, clr_err=True, rate=rate))
-    link.command(P.fcw(*tr.fcws[0]))
-    link.command(P.fcw(*tr.fcws[1]))
-    sent, ack = link.stream(payload, link.ping())          # fill the buffer first
-    link.command(P.ctrl(play=True, lockstep=True, rate=rate))
+    link.ctrl(play=False, lockstep=True, rate=rate, flush=True, clr_err=True)
+    link.fcw(*tr.fcws[0])
+    link.fcw(*tr.fcws[1])
+    sent, _ = link.stream(payload)                          # fill the buffer first
+    t_fill = time.time()
+    link.ctrl(play=True)
 
-    answered = checked = 0
+    checked, last_seen = 0, time.time()
     deadline = time.time() + timeout
     while checked < len(rows):
         link.poll()
         if time.time() > deadline:
             raise FpgaError(f"timeout: {checked}/{len(rows)} results")
-        while checked < len(link.results):                 # a result: verify, then feed back
+        if len(link.results) > checked:
             res, row = link.results[checked], rows[checked]
+            if res.seq != checked % 256:
+                raise FpgaError(f"result {checked} missing (got seq {res.seq}): lost on the way back")
             want_i = [int(t.real) for t in row[5:]]
             want_q = [int(t.imag) for t in row[5:]]
-            if res.seq != checked or res.i != want_i or res.q != want_q:
+            if res.sum_en != tap_en:
+                raise FpgaError(f"period {checked}: FPGA used taps {res.sum_en:#04x}, expected {tap_en:#04x}")
+            if res.i != want_i or res.q != want_q:
                 raise FpgaError(f"period {checked}: FPGA {res.i} / {res.q} != model {want_i} / {want_q}")
             checked += 1
-            k = checked - 1
-            if k + 2 < len(tr.fcws):
-                ack = link.command(P.fcw(*tr.fcws[k + 2]))     # delay of one period
-        if sent < len(payload) and link.acks[-1].free >= P.MAX_DATA:
-            n, ack = link.stream(payload[sent:sent + P.MAX_DATA], link.acks[-1])
-            sent += n
+            last_seen = time.time()
+            if sent < len(payload):
+                n, _ = link.stream(payload[sent:])
+                sent += n
+            if checked < len(rows) and checked + 1 < len(tr.fcws):
+                link.fcw(*tr.fcws[checked + 1])             # result k -> FCW for period k+2
+        elif time.time() - last_seen > 1.0:                 # nothing for a while: ask why
+            s = link.state()
+            raise FpgaError(f"no result {checked} for 1 s; FPGA has sent {s.results_sent}, "
+                            f"status {s.status:#04x}, free {s.free}")
     secs = time.time() - t0
-    played = 2 * len(payload)
     log(f"{checked} periods bit-exact with the model")
-    return dict(periods=checked, seconds=secs, bytes_out=link.bytes_out, bytes_in=link.bytes_in,
-                samples=played, real_time_factor=(checked * 2048 / FS) / secs)
+    return dict(periods=checked, seconds=secs, fill_seconds=t_fill - t0, bytes_out=link.bytes_out,
+                bytes_in=link.bytes_in, payload_bytes=len(payload), samples=2 * len(payload),
+                payload_Bps=len(payload) / secs, real_time_factor=(checked * 2048 / FS) / secs,
+                **link.stats)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port"), ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--port"), ap.add_argument("--baud", type=int, default=2_000_000)
+    ap.add_argument("--chunk", type=int, default=32, help="bytes per write (debugger holds ~64)")
+    ap.add_argument("--pace", type=float, default=40_000, help="max host write rate, bytes/s")
+    ap.add_argument("--inject", default="", help="fault injection, e.g. corrupt=0.02,drop=0.02,lose_ack=0.02")
+    ap.add_argument("--seed", type=int, default=0, help="seed for --inject")
+    ap.add_argument("--log", help="append a JSON line with the run's statistics")
     ap.add_argument("--fake", action="store_true", help="use the software stand-in board")
     ap.add_argument("--file", required=True, help="int8 interleaved I/Q recording, -3/-1/1/3")
     ap.add_argument("--prn", type=int, required=True)
@@ -131,8 +150,15 @@ def main():
     else:
         if not a.port:
             ap.error("--port is required unless --fake")
-        link = FpgaLink.open(a.port, a.baud)
+        inj = {k: float(v) for k, v in (x.split("=") for x in a.inject.split(",") if x)}
+        link = FpgaLink.open(a.port, a.baud, chunk=a.chunk, rate=a.pace, inject=inj, seed=a.seed)
     stats = run_session(link, tr, payload, rows, a.prn, a.rate)
+    if a.log:
+        import json
+        with open(a.log, "a") as f:
+            f.write(json.dumps(dict(stats, prn=a.prn, file=a.file, baud=a.baud, chunk=a.chunk,
+                                    pace=a.pace, inject=a.inject, seed=a.seed, periods_req=a.periods,
+                                    time=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")
     print(f"{stats['seconds']:.1f} s for {stats['periods']} ms of signal "
           f"= {stats['real_time_factor']:.4f}x real time; "
           f"{stats['bytes_out']} B out, {stats['bytes_in']} B in over the link")

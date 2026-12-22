@@ -54,12 +54,13 @@ def test_parser_resyncs_after_corrupt_frame():
     assert p.bad >= 1 and len(got) == 1 and got[0].last_type == 2
 
 
-def test_link_raises_on_fpga_error():
-    link = FpgaLink(FakeFpga())
+def test_link_gives_up_on_a_frame_that_is_always_bad():
+    link = FpgaLink(FakeFpga(), frame_timeout=0.0)
     bad = bytearray(P.ping())
     bad[-1] ^= 1
-    with pytest.raises(FpgaError, match="checksum"):
+    with pytest.raises(FpgaError, match="failed"):
         link.command(bytes(bad))
+    assert link.stats["retries"] == link.retries
 
 
 def synthetic(prn, periods, seed):
@@ -81,6 +82,19 @@ def test_closed_loop_replay_against_fake_board():
     link = FpgaLink(FakeFpga(buf_bytes=3 * 1024))        # holds ~3 periods; must stream
     stats = run_session(link, tr, payload, rows, 17, log=lambda *_: None)
     assert stats["periods"] == 10 and len(link.results) == 10
+
+
+def test_closed_loop_survives_injected_faults():
+    """Corrupted frames, dropped bytes and ACKs lost after the FPGA accepted the frame:
+    every DATA and FCW must still take effect exactly once, so the results stay bit-exact
+    (a duplicated or missing sample or FCW would break them)."""
+    i, q = synthetic(17, 12, seed=9)
+    tr, payload, rows = build_reference(i, q, 17, 0.0, 0.0, periods=10)
+    link = FpgaLink(FakeFpga(buf_bytes=3 * 1024), frame_timeout=0.1, seed=3,
+                    inject=dict(corrupt=0.08, drop=0.04, lose_ack=0.08))
+    stats = run_session(link, tr, payload, rows, 17, log=lambda *_: None)
+    assert stats["periods"] == 10
+    assert stats["injected_corrupt"] and stats["injected_drop"] and stats["taken_without_ack"]
 
 
 def test_detector_frames():

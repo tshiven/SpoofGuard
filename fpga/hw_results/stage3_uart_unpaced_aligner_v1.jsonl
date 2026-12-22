@@ -1,0 +1,5 @@
+{"seed": 115200000, "sent": 115200, "received": 7282, "mismatched": 7225, "lost": 107918, "extra": 0, "seconds": 10.055, "tx_Bps": 11656, "echo_Bps": 724, "baud": 115200, "cpb": 434, "run": 0, "time": "2026-12-21 19:23:00"}
+{"seed": 115200001, "sent": 115200, "received": 7276, "mismatched": 7212, "lost": 107924, "extra": 0, "seconds": 10.055, "tx_Bps": 11656, "echo_Bps": 724, "baud": 115200, "cpb": 434, "run": 1, "time": "2026-12-21 19:23:13"}
+{"seed": 115200002, "sent": 115200, "received": 7276, "mismatched": 7218, "lost": 107924, "extra": 0, "seconds": 10.056, "tx_Bps": 11657, "echo_Bps": 724, "baud": 115200, "cpb": 434, "run": 2, "time": "2026-12-21 19:23:27"}
+{"seed": 115200003, "sent": 115200, "received": 2686, "mismatched": 2676, "lost": 112514, "extra": 0, "seconds": 10.055, "tx_Bps": 11656, "echo_Bps": 267, "baud": 115200, "cpb": 434, "run": 3, "time": "2026-12-21 19:23:40"}
+{"seed": 115200004, "sent": 115200, "received": 2686, "mismatched": 2680, "lost": 112514, "extra": 0, "seconds": 10.056, "tx_Bps": 11647, "echo_Bps": 267, "baud": 115200, "cpb": 434, "run": 4, "time": "2026-12-21 19:23:53"}

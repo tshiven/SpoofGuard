@@ -6,6 +6,7 @@ pyserial port, so host code and tests run without hardware. It checks the protoc
 the host's flow control, not the Verilog; the cocotb tests do that.
 """
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -25,18 +26,31 @@ class FakeFpga:
         self.prn, self.tap_en, self.seq = 1, SEVEN_TAP, 0
         self.code_total = self.carr = 0
         self.in_waiting = 0
+        self.timeout, self.last_rx = 0.084, 0.0   # proto_rx: 2^22 clocks at 50 MHz
 
     # ---- pyserial-like surface
     def write(self, data):
+        self._expire()
         self.rx += data
+        self.last_rx = time.time()
         self._parse()
         self._run()
         self.in_waiting = len(self.out)
 
     def read(self, n):
+        self._expire()
         data, self.out = bytes(self.out[:n]), self.out[n:]
         self.in_waiting = len(self.out)
         return data
+
+    def _expire(self):
+        """A frame that stops arriving mid-way is dropped after the timeout (error 4)."""
+        if self.rx and time.time() - self.last_rx > self.timeout:
+            if self.rx[0] == P.SYNC:
+                self.err |= 1 << 4
+                self._ack(0)
+            self.rx.clear()
+            self.in_waiting = len(self.out)
 
     # ---- protocol
     def _parse(self):
@@ -85,8 +99,9 @@ class FakeFpga:
 
     def _ack(self, last):
         free = self.size - len(self.samples) // 2
+        stall = self.cur is None and not self.fcw          # RTL: at a boundary, no FCW queued
         status = (int(self.play) | int(self.lockstep) << 1 | int(not self.samples) << 2
-                  | len(self.fcw) << 4)
+                  | int(stall) << 3 | len(self.fcw) << 4)
         self.out += P.ack_frame(last, status, self.err, free, self.seq)
 
     # ---- playback

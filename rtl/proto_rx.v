@@ -3,11 +3,13 @@
 // The parser hunts for A5, reads TYPE and LEN, checks that LEN makes sense for that
 // type, collects the payload and only acts once the checksum matches: command
 // payloads sit in `pay` until then, and DATA bytes go to sample_buf's tentative
-// pointer, which is committed (good) or rolled back (bad). Every frame that got past
-// the A5 is answered with one ACK request, good or bad, so the host always learns
-// the outcome. A frame with a bad length is skipped by its LEN (so its payload bytes
-// are not misread as new frames); a frame that stalls mid-way times out. Errors are
-// sticky bits in `err` until the host clears them. Outputs one-clock strobes to
+// pointer, which is committed (good) or rolled back (bad). Every frame that is
+// received to its end (checksum byte) is answered with one ACK, good or bad. A frame
+// that stalls mid-way is dropped after the timeout WITHOUT an ACK: its error bit
+// (timeout) shows in the next ACK, so the host learns of it by sending a PING.
+// A frame with a bad length is skipped by its LEN (so its payload bytes are not
+// misread as new frames). Errors are sticky bits in `err` until the host clears them.
+// Outputs one-clock strobes to
 // replay_ctrl.v and proto_tx.v; reads bytes from uart_rx.v.
 //   types: 1 LOAD[prn,tap_en] 2 FCW[code32,carr32] 3 CTRL[flags,rate16]
 //          4 DATA[bytes]  5 PING[]  6 TAPS[tap_en]

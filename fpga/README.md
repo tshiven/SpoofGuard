@@ -1,8 +1,10 @@
 # FPGA infrastructure (Tang Primer 25K Dock)
 
 Laptop <-> FPGA link, sample buffer, playback engine and board top level around
-`correlator_channel.v` and the spoofing detector. One tracking channel. Status: **verified in simulation and through
-synthesis/place-and-route; not yet run on the physical board** (it was not connected).
+`correlator_channel.v` and the spoofing detector. One tracking channel. Status: **verified in simulation, and on the
+physical board up to correlator verification (Stage 5, 2026-12-21)**: bring-up, UART, protocol, buffered replay and
+bit-exact correlator outputs vs the Python model on clean/ds2/ds3, 3- and 7-tap. The detector and adaptive taps
+have not been run on the board yet. Hardware details and every measurement: [HW_LOG.md](HW_LOG.md).
 
 ```
 laptop (host/play.py) --UART--> uart_rx -> proto_rx -> sample_buf (BSRAM) -> replay_ctrl -> correlator_channel
@@ -71,21 +73,23 @@ only `rst | load` a second LOAD makes the first period run on the stale 3-tap se
 ## Build and program
 
 ```
-python fpga/build.py                      # build/spoofguard_top.fs  (yosys -> nextpnr-himbaechel -> gowin_pack)
-python fpga/build.py --top bringup_top    # build/bringup_top.fs
-openFPGALoader -b tangprimer25k build/bringup_top.fs      # SRAM load (lost at power-off)
+python fpga/build.py --cpb 25             # build/spoofguard_top.fs at 2 Mbaud (yosys -> nextpnr-himbaechel -> gowin_pack)
+python fpga/build.py --top bringup_top    # build/bringup_top.fs (115200 baud)
+openFPGALoader -b tangprimer25k build/spoofguard_top.fs   # SRAM load (lost at power-off; flash untouched)
 ```
 
-`tangprimer25k` is a board known to the installed openFPGALoader 1.2.0, but programming has **not**
-been tried. Windows may need the WinUSB driver on the debugger's JTAG interface (Zadig); Sipeed's docs
-say the debugger's UART function disables JTAG, so program first, then open the COM port. Expect two
-COM ports from the BL616 debugger (use the one that is the UART).
+Windows setup used: the debugger (BL616, USB `0403:6010`, firmware 2025030317) shows two interfaces. Interface 0
+(JTAG) was switched to WinUSB with Zadig 2.9 so openFPGALoader can open it; interface 1 stays on FTDI's driver and
+is the FPGA's UART (COM4 here). Undo: uninstall the interface-0 device in Device Manager and replug.
 
-Bring-up order: (1) `bringup_top` + `python host/bringup.py --port COMx --button`;
-(2) `spoofguard_top` + `python host/play.py --port COMx --file data/clean300_2048k_2bit.bin --prn 23 --from-val data/val_clean300_hw_nopre_prn23.npz`.
-Pins are from Sipeed's UART example (clock E2, S1 H11, UART RX B3, TX C3). The **50 MHz** clock is that
-example's assumption, not stated by the wiki; if echo garbles, the clock or the divider is the first
-suspect (`CLKS_PER_BIT`).
+Then: (1) `bringup_top` + `python host/bringup.py --port COM4 --button`;
+(2) `spoofguard_top` + `python host/play.py --port COM4 --file data/clean300_2048k_2bit.bin --prn 23 --from-val data/val_clean300_hw_nopre_prn23.npz --periods 100`;
+(3) `python host/hw_suite.py --port COM4` (Stage 5 suite). Pins (clock E2, S1 H11 active-high, UART RX B3, TX C3)
+and the 50 MHz clock (±4 %, from the 115200 echo) are confirmed on the board.
+
+The debugger holds only ~64 bytes and does not make the PC wait, so `host/fpga_link.py` writes in 32-byte pieces
+paced to 40 kB/s, and resends a failed DATA or FCW only after checking from the FPGA's state that it did not take
+effect (no duplicates).
 
 ## Results
 
@@ -112,10 +116,10 @@ a dedicated-routing fallback on the button net.
 * **Compute capability:** the correlator accepts one sample per clock: 50 MS/s at 50 MHz, about 24x the
   2.048 MS/s of the recordings (`rate=1`). Nothing in simulation or synthesis limits this; it is a
   property of the datapath, not a measurement on the board.
-* **Actual UART replay:** a sample is 4 bits, so 8N1 gives `baud/10 * 2` samples/s before the 4 B/259 B
-  frame overhead (1.5 %): 115200 baud = 23 kS/s = 1.1 % of real time (one 1 ms period takes about 90 ms
-  to send); 2 Mbaud = 400 kS/s = 19.5 % (about 19 % with overhead), as long as the BL616 supports that
-  baud (unverified). Real-time input would need about 10 Mbaud. Results are 34 B per ms of signal, which
+* **UART line rate (theoretical):** a sample is 4 bits, so 8N1 gives `baud/10 * 2` samples/s before the 4 B/259 B
+  frame overhead (1.5 %): 115200 baud = 23 kS/s = 1.1 % of real time; 2 Mbaud = 400 kS/s = 19.5 %.
+* **Measured on the board:** 2 Mbaud works electrically (Stage 3), but the debugger limits paced writes to
+  ~40–60 kB/s and the stop-and-wait protocol reaches 17 kB/s = 34 kS/s = **1.65 % of real time** (Stage 4). Real-time input would need about 10 Mbaud. Results are 34 B per ms of signal, which
   the return path carries easily. `host/play.py` prints the achieved rate; the fake board is not a speed
   measurement.
 
@@ -126,7 +130,7 @@ OSS CAD Suite (tested with build 20261216: iverilog 14, yosys 0.72, nextpnr-himb
 1.2.0, verilator). Set `OSS_CAD_SUITE` if it is not in `~/oss-cad-suite`. From the repo root:
 
 ```
-python -m pytest tb host python     # 181 tests in about 4 minutes
+python -m pytest tb host python     # 182 tests in about 8 minutes
 python fpga/build.py                # about 3 minutes; prints nothing, see build/nextpnr.log
 ```
 
@@ -137,11 +141,13 @@ clean and spoofed dumps through the RTL detector, so the detector claim needs `d
 
 ## Known limitations
 
-* **No physical FPGA validation yet.** Pins, the 50 MHz clock, UART direction, programming, and every
-  timing number below are from documentation and open-source tool estimates. Nothing was measured on a board.
+* **Partial physical validation.** Bring-up, UART, protocol, buffered replay and bit-exact correlator outputs
+  were measured on the board (HW_LOG.md). Not yet on hardware: the detector and adaptive 3/7-tap operation. Fmax and
+  resource numbers are open-source tool estimates, not measurements.
 * Fractional code-phase preload is **not** implemented (deferred), so tracking starts at phase 0.
-* UART replay is far slower than real time (about 1 % at 115200 baud, about 19 % at 2 Mbaud, if the
-  BL616 supports it). The correlator itself can take 1 sample per clock.
+* Replay is far slower than real time. Measured with the real protocol at 2 Mbaud: 17 kB/s of samples = **1.65 %
+  of real time**. Limited by the debugger (~64 B buffer, no flow control) and the stop-and-wait ACK round trip (~6 ms),
+  not by the wire or the FPGA. The correlator itself can take 1 sample per clock.
 * Spoofing evaluation is limited: detector thresholds were calibrated and evaluated on the TEXBAT
   recordings (clean, ds2, ds3) with a handful of satellites. There is no independent test set and false-alarm
   data is thin (see `python/evaluate_detector.py`). Hardware agreement was tested against the bit-exact
@@ -150,7 +156,7 @@ clean and spoofed dumps through the RTL detector, so the detector claim needs `d
   physical power.
 * Timing is nextpnr's estimate at one seed, not sign-off. Build artefacts are not committed.
 
-## Hardware validation checklist (to do, in this order)
+## Hardware validation checklist (1–4 done 2026-12-21, see HW_LOG.md)
 
 1. Program `bringup_top`; button press shows `0x55`; echo works (confirms clock, baud, pins, driver).
 2. UART link with `spoofguard_top`: PING/ACK, checksum and length error handling, ACK free-space counter.
@@ -161,11 +167,10 @@ clean and spoofed dumps through the RTL detector, so the detector claim needs `d
 
 ## Limitations / next
 
-* Not run on hardware; board clock, pin directions and programming are from documentation only.
 * Fractional code-phase preload is **not** implemented (load starts at phase 0, `preload=False`), so the
   first ~1.5 s of a real track converges more slowly. Deferred by agreement; the model flag is
   `preload=True`.
-* Host streaming is stop-and-wait per 255 B frame (simple, correct); fine at 115200, costs efficiency at
-  2 Mbaud. ACKs may merge if two commands arrive within one ACK time.
+* Host streaming is stop-and-wait per 255 B frame (simple, provably duplicate-free); this, not the baud rate, sets
+  the throughput. ACKs may merge if two commands arrive within one ACK time.
 * XOR checksum (1 byte) is weak against burst errors; fine for a point-to-point USB UART.
-* The detector integration is simulation-only. Hardware test order: programming, UART, buffered playback, correlator vs Python, detection, adaptive 3/7 taps.
+* The detector integration is so far simulation-only on the detection side (it was kept off for Stages 4–5).
