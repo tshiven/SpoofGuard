@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Detecting GPS spoofing in hardware</title>
+<meta name="description" content="An adaptive FPGA-based GPS spoofing detector that examines distortions in correlation peaks, switches between three and seven correlator taps, and agrees bit for bit with its software reference model.">
+<meta property="og:title" content="Detecting GPS spoofing in hardware">
+<meta property="og:description" content="An adaptive FPGA-based detector that watches the shape of GPS correlation peaks, validated bit for bit on a physical board.">
+<meta property="og:type" content="article">
+<meta property="og:image" content="https://tshiven.github.io/SpoofGuard/figures/board.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M3 26 L16 5 L29 26%27 fill=%27none%27 stroke=%27%230D6E78%27 stroke-width=%273.2%27 stroke-linejoin=%27round%27/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/css/article.css">
+</head>
+<body>
+<main>
+
+<!-- ================= HERO ================= -->
+<header class="hero wrap">
+  <div class="col">
+    <p class="eyebrow">FPGA design &middot; GNSS signal processing</p>
+    <h1>Detecting GPS spoofing in hardware</h1>
+    <p class="hero-sub">An adaptive FPGA-based detector that examines distortions in GPS correlation peaks, switches between three and seven correlator taps as the evidence requires, and agrees bit for bit with its software reference model.</p>
+  </div>
+
+  <div class="col">
+    <p class="byline">
+      Shiven Tiwari &middot; Electrical Engineering, UCLA &middot; December 2026<br>
+      Source: <a href="https://github.com/tshiven/SpoofGuard">github.com/tshiven/SpoofGuard</a><br>
+      <a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a> &middot;
+      <a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_handoff.md">Implementation handoff</a> &middot;
+      <a href="https://youtu.be/rvJYRA-mBtk">Demo video</a>
+    </p>
+  </div>
+
+  <div class="evkey">
+    <span class="eyebrow">Reading the evidence</span>
+    <dl>
+      <dt><span class="ev board">Board</span></dt><dd>Measured on the physical FPGA, a Sipeed Tang Primer 25K.</dd>
+      <dt><span class="ev model">Model</span></dt><dd>Fixed-point Python model or software receiver run on recorded signals.</dd>
+      <dt><span class="ev rtl">RTL sim</span></dt><dd>Simulated switching activity of the Verilog design.</dd>
+      <dt><span class="ev est">Estimate</span></dt><dd>Open-source synthesis and place-and-route estimate, not sign-off timing.</dd>
+      <dt><span class="ev illus">Illustration</span></dt><dd>A simplified model drawn to explain an idea, not a result.</dd>
+    </dl>
+  </div>
+
+  <nav class="toc" aria-label="Contents">
+    <ol>
+      <li><a href="#lies"><span>01</span>When GPS lies</a></li>
+      <li><a href="#tracking"><span>02</span>How a receiver tracks a satellite</a></li>
+      <li><a href="#distortion"><span>03</span>How a counterfeit distorts the peak</a></li>
+      <li><a href="#taps"><span>04</span>Why three taps are not always enough</a></li>
+      <li><a href="#architecture"><span>05</span>Splitting the work between host and FPGA</a></li>
+      <li><a href="#correlator"><span>06</span>Inside the correlator</a></li>
+      <li><a href="#detector"><span>07</span>A detector in integer arithmetic</a></li>
+      <li><a href="#adaptive"><span>08</span>Adaptive three/seven-tap correlation</a></li>
+      <li><a href="#board"><span>09</span>On the physical FPGA</a></li>
+      <li><a href="#limits"><span>10</span>Limitations and future directions</a></li>
+    </ol>
+  </nav>
+</header>
+
+<!-- ================= 01 ================= -->
+<section class="sec wrap" id="lies">
+  <div class="sec-head">
+    <span class="sec-num">01</span>
+    <h2>When GPS lies</h2>
+  </div>
+  <div class="col">
+    <p>A GPS receiver computes its position and the time from radio signals that arrive weaker than the thermal noise at its antenna. The civil signal, called L1 C/A, has a published format and carries no authentication. Anyone with a software-defined radio can therefore broadcast signals that a receiver accepts as genuine. This attack is called <em class="term">spoofing</em>.</p>
+
+    <p>A careful spoofer does not simply drown out the real satellites. It first transmits counterfeit signals that line up with the authentic ones, so the receiver sees nothing unusual. It then raises its power and slowly drags the counterfeit timing away. The receiver follows and reports a position or a time chosen by the attacker, without any warning.</p>
+
+    <p>The consequences reach beyond navigation. GPS time disciplines the clocks of cellular networks, power-grid measurement systems and financial timestamping, and GPS position steers ships, aircraft and drones. A receiver that cannot tell a counterfeit from the real signal is a single point of failure for all of them.</p>
+
+    <p>Authentication at the source would solve the problem, but the legacy civil signal cannot be changed, and billions of receivers already exist. A receiver can instead look for physical side effects of an attack. SpoofGuard looks for one of them. During a takeover the authentic and counterfeit signals overlap inside the receiver, and together they distort a quantity every receiver already computes: the <em class="term">correlation peak</em>.</p>
+  </div>
+
+  <div class="callout">
+    <p>Can an FPGA watch the shape of the correlation peak, and can the extra hardware needed to see more of that shape be switched on only when it is likely to help?</p>
+  </div>
+
+  <div class="col">
+    <p>This article explains the detection idea from the signal up and then follows it into hardware: a Verilog correlator and detector on a Gowin FPGA, checked bit for bit against Python models in simulation and on a physical board replaying recorded spoofing attacks from TEXBAT, the Texas Spoofing Test Battery.</p>
+  </div>
+
+  <figure class="wide">
+    <img src="figures/board.jpg" alt="Sipeed Tang Primer 25K Dock with the Gowin GW5A-LV25 FPGA module, power, ready and done LEDs lit, connected by USB-C" style="display:block;width:100%;height:auto;border-radius:4px;border:1px solid var(--rule)">
+    <figcaption><b>Fig 1.</b> The Sipeed Tang Primer 25K used for every board measurement. The Gowin GW5A-LV25 FPGA sits on the central module. The USB-C port on the right connects to an on-board BL616 microcontroller that provides both JTAG programming and the serial link to the host computer.</figcaption>
+  </figure>
+</section>
+
+<!-- ================= 02 ================= -->
+<section class="sec wrap" id="tracking">
+  <div class="sec-head">
+    <span class="sec-num">02</span>
+    <h2>How a receiver tracks a satellite</h2>
+  </div>
+  <div class="col">
+    <p>Every GPS satellite transmits on the same frequency. They are told apart by their codes. Each satellite repeats its own pseudorandom sequence of 1,023 binary symbols, called <em class="term">chips</em>, at 1.023 million chips per second, so the code repeats every millisecond. A satellite is identified by the number of its code, its <em class="term">PRN</em> (pseudorandom noise) number.</p>
+
+    <p>The codes look like noise, but they have one property that makes GPS work. A code matches itself strongly only when it is aligned, and matches shifted copies of itself, or other satellites' codes, very weakly. A receiver exploits this by generating a local copy of the code, the <em class="term">replica</em>. It multiplies the incoming signal by the replica sample by sample and sums the products over one code period. That sum is the <em class="term">correlation</em>.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="viz" id="viz-corr">
+      <div class="viz-head">
+        <span class="viz-title">Fig 2. Sliding a replica across a received code</span>
+        <span class="ev illus">interactive</span>
+      </div>
+      <div class="ctl">
+        <span class="seg" id="corr-mode" role="group" aria-label="Code">
+          <button type="button" data-v="simple" aria-pressed="true">Simplified 31-chip code</button>
+          <button type="button" data-v="ca" aria-pressed="false">GPS C/A code</button>
+        </span>
+        <span id="corr-ca-ctl" style="display:none">
+          <label><span class="name">Satellite</span><select id="corr-prn" aria-label="Received satellite PRN"></select></label>
+          <label><span class="name">Replica</span><select id="corr-rep" aria-label="Replica code">
+            <option value="same">same satellite</option><option value="other">next satellite</option></select></label>
+          <label><input type="checkbox" id="corr-noise"> <span class="name">Bury in noise</span></label>
+        </span>
+      </div>
+      <div class="ctl">
+        <label><span class="name">Replica delay</span>
+          <input type="range" id="corr-tau" min="-12" max="12" step="0.05" value="3" aria-describedby="corr-read">
+          <output id="corr-tau-out">+3.00</output> chips</label>
+      </div>
+      <div class="chart" id="corr-strip"></div>
+      <div class="chart" id="corr-plot"></div>
+      <div class="readout" id="corr-read" aria-live="polite"></div>
+      <p class="note-sm" id="corr-note"></p>
+    </div>
+    <figcaption><b>Fig 2.</b> Drag the replica delay toward zero. The product row turns uniformly teal at alignment, and the correlation reaches its peak. Within one chip of alignment the correlation falls linearly, because a replica shifted by a fraction of a chip still overlaps each chip for part of its length. The result is a triangle two chips wide. The C/A option generates the actual GPS codes from the two shift registers defined in the GPS specification.</figcaption>
+  </figure>
+
+  <div class="col">
+    <p>The position of the peak measures how long the signal took to arrive, and that delay is what positioning needs. Finding the peak happens in two stages. <em class="term">Acquisition</em> searches all code delays and Doppler shifts for each satellite to find the peak coarsely. <em class="term">Tracking</em> then keeps the replica aligned, updating it every millisecond with two feedback loops.</p>
+
+    <p>A <em class="term">delay-locked loop</em> (DLL) evaluates the correlation at two extra points, Early (half a chip ahead of the estimate) and Late (half a chip behind), and moves the replica until the two are equal. A <em class="term">phase-locked loop</em> (PLL) follows the carrier phase so that the signal stays in the in-phase (I) component of the correlation. The points at which the receiver evaluates the correlation are called <em class="term">taps</em>: Early, Prompt and Late in a conventional receiver.</p>
+  </div>
+
+  <div class="eq">
+    <i>e</i><sub>DLL</sub> = <span class="frac"><span>1</span><span>2</span></span><span class="frac"><span>|<i>E</i>| &minus; |<i>L</i>|</span><span>|<i>E</i>| + |<i>L</i>|</span></span>
+    &emsp;&emsp;
+    <i>e</i><sub>PLL</sub> = <span class="frac"><span>atan(<i>Q</i><sub>P</sub> / <i>I</i><sub>P</sub>)</span><span>2&pi;</span></span>
+  </div>
+
+  <div class="deep">
+    <span class="tag">In SpoofGuard</span>
+    <p>Acquisition and both tracking loops run in Python on the host computer, with a 15&nbsp;Hz PLL and a 1&nbsp;Hz DLL. The FPGA computes the correlations. Signals come from TEXBAT recordings resampled to 2.048 million complex samples per second with 2-bit I and Q, about two samples per chip.</p>
+  </div>
+</section>
+
+<!-- ================= 03 ================= -->
+<section class="sec wrap" id="distortion">
+  <div class="sec-head">
+    <span class="sec-num">03</span>
+    <h2>How a counterfeit distorts the peak</h2>
+  </div>
+  <div class="col">
+    <p>Any signal that carries a satellite's code produces its own correlation triangle. During a takeover both the authentic and the counterfeit signal are present, and the receiver correlates against their sum. Correlation is linear, so the receiver sees the sum of two triangles with different delays, amplitudes and carrier phases.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="viz" id="viz-peak">
+      <div class="viz-head">
+        <span class="viz-title">Fig 3. Authentic, counterfeit and combined correlation</span>
+        <span class="ev illus">interactive illustration</span>
+      </div>
+      <div class="ctl">
+        <label><span class="name">Counterfeit delay</span><input type="range" id="pk-d" min="-0.6" max="2" step="0.05" value="0.35"><output id="pk-d-out"></output></label>
+        <label><span class="name">Relative amplitude</span><input type="range" id="pk-a" min="0" max="2" step="0.05" value="0.8"><output id="pk-a-out"></output></label>
+        <label><span class="name">Relative carrier phase</span><input type="range" id="pk-ph" min="0" max="180" step="5" value="0"><output id="pk-ph-out"></output></label>
+      </div>
+      <div class="presets">Examples:
+        <button type="button" class="btn small" data-preset="0,1,0">Aligned takeover</button>
+        <button type="button" class="btn small" data-preset="0.35,0.8,0">Small delay, in phase</button>
+        <button type="button" class="btn small" data-preset="0.35,0.6,180">Small delay, opposite phase</button>
+        <button type="button" class="btn small" data-preset="1.6,0.8,0">Well separated</button>
+      </div>
+      <div class="chart" id="pk-plot"></div>
+      <div class="legend">
+        <span><i style="background:var(--auth)"></i>authentic</span>
+        <span style="color:var(--spoof)"><i class="dash"></i><span style="color:var(--ink-soft)">counterfeit, as it adds to the in-phase correlation</span></span>
+        <span><i style="background:var(--ink);height:4px"></i>what the receiver sees</span>
+      </div>
+      <div class="readout" id="pk-read" aria-live="polite"></div>
+    </div>
+    <figcaption><b>Fig 3.</b> A counterfeit slightly delayed and in phase makes the peak lean and widen. In opposite phase it subtracts, so the peak narrows or develops a notch. More than about one chip away it forms a second peak. When it is perfectly aligned, the peak only grows taller and its shape does not change.</figcaption>
+  </figure>
+
+  <div class="deep">
+    <span class="tag">Assumptions of this illustration</span>
+    <ul>
+      <li>Both correlations are ideal triangles: no noise, and no receiver filtering, which in practice rounds the corners of the peak.</li>
+      <li>The receiver's carrier reference is aligned with the authentic signal, and the relative carrier phase is held fixed. The counterfeit therefore adds its triangle scaled by amplitude &times; cos(phase). At 90&deg; it moves entirely into the quadrature component and disappears from this view.</li>
+      <li>In a real attack the relative phase rotates as the counterfeit is dragged, and the PLL follows the combined signal, so the distortion changes from second to second.</li>
+    </ul>
+  </div>
+
+  <div class="col">
+    <p>Not every attack distorts the peak. If the counterfeit is aligned in delay and phase, the sum is a taller triangle of the same shape, and only the received power rises. TEXBAT contains both kinds. In the <em>ds2</em> scenario the counterfeit is about 10&nbsp;dB stronger than the authentic signal and the peak stays nearly symmetric. In <em>ds3</em> the counterfeit power is matched to the authentic signal, so there is no large step in power, and the shape swings strongly. SpoofGuard therefore keeps a shape path and a separate received-power path.</p>
+
+    <p>The idea of monitoring the peak shape, called <em class="term">signal quality monitoring</em> (SQM), was developed to detect faulty satellites and has since been evaluated as a spoofing defense. It has a fundamental limit. A reflection from the ground or a building, called <em class="term">multipath</em>, is a delayed, weaker, phase-shifted copy of the authentic signal, which is exactly the structure of a counterfeit. A distorted peak shows that more than one copy of the code is arriving. It does not show who sent it. Peak monitoring can flag a signal as suspicious; it cannot authenticate it.</p>
+  </div>
+</section>
+
+<!-- ================= 04 ================= -->
+<section class="sec wrap" id="taps">
+  <div class="sec-head">
+    <span class="sec-num">04</span>
+    <h2>Why three taps are not always enough</h2>
+  </div>
+  <div class="col">
+    <p>A receiver never sees the whole triangle, only its taps. With Early, Prompt and Late, the natural measure of distortion is the imbalance between Early and Late. The difficulty is that the DLL exists to remove exactly that imbalance. When a counterfeit skews the peak, the loop slides the replica until |E| = |L| again, within about a second. The tracking loop absorbs the symptom a three-tap detector is looking for.</p>
+
+    <p>The loop can balance only one pair of taps. Once E and L are equal, the combined peak is generally still asymmetric at a quarter chip and at one chip from Prompt, and its width is still wrong. A counterfeit peak more than a chip away can also lie entirely outside the span of E and L. SpoofGuard's correlator therefore provides seven taps: very early (VE) and very late (VL) at &plusmn;1 chip, Early and Late at &plusmn;0.5, early-minus (EM) and late-minus (LM) at &plusmn;0.25, and Prompt.</p>
+
+    <p>Each symmetric pair of taps gives two shape metrics, an asymmetry &Delta; and a width &rho;, both normalized by Prompt:</p>
+  </div>
+
+  <div class="eq">
+    &Delta; = <span class="frac"><span><i>S</i><sub>early</sub> &minus; <i>S</i><sub>late</sub></span><span>2 <i>S</i><sub>P</sub></span></span>
+    &emsp;&emsp;
+    &rho; = <span class="frac"><span><i>S</i><sub>early</sub> + <i>S</i><sub>late</sub></span><span>2 <i>S</i><sub>P</sub></span></span>
+  </div>
+
+  <div class="col">
+    <p>Three taps give two metrics. Seven taps give six.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="viz" id="viz-taps">
+      <div class="viz-head">
+        <span class="viz-title">Fig 4. What three and seven taps can see</span>
+        <span class="ev illus" id="tp-tag">illustration</span>
+      </div>
+      <div class="ctl">
+        <span class="seg" id="tp-src" role="group" aria-label="Source">
+          <button type="button" data-v="model" aria-pressed="true">Model</button>
+          <button type="button" data-v="rec" aria-pressed="false">Recorded attack: TEXBAT ds3, PRN 6</button>
+        </span>
+        <span class="seg" id="tp-n" role="group" aria-label="Number of taps">
+          <button type="button" data-v="3" aria-pressed="true">3 taps</button>
+          <button type="button" data-v="7" aria-pressed="false">7 taps</button>
+        </span>
+      </div>
+      <div id="tp-model-ctl">
+        <div class="ctl">
+          <label><span class="name">Counterfeit delay</span><input type="range" id="tp-d" min="0" max="2" step="0.05" value="1.5"><output id="tp-d-out"></output></label>
+          <label><span class="name">Relative amplitude</span><input type="range" id="tp-a" min="0" max="1.2" step="0.05" value="0.8"><output id="tp-a-out"></output></label>
+          <label><span class="name">Phase</span><select id="tp-ph"><option value="in">in phase</option><option value="opp">opposite</option></select></label>
+          <label><input type="checkbox" id="tp-dll" checked> <span class="name">DLL balances E and L</span></label>
+        </div>
+        <div class="presets">Examples:
+          <button type="button" class="btn small" data-m="1.5,0.8,in">1.5 chips late, outside E&ndash;L</button>
+          <button type="button" class="btn small" data-m="0.6,0.7,in">0.6 chip late</button>
+          <button type="button" class="btn small" data-m="0.4,0.6,opp">0.4 chip, opposite phase</button>
+        </div>
+      </div>
+      <div id="tp-rec-ctl" style="display:none">
+        <div class="ctl">
+          <label><span class="name">Second of the recording</span><input type="range" id="tp-t" min="1" max="298" step="1" value="206"><output id="tp-t-out"></output></label>
+        </div>
+        <div class="presets">Jump to:
+          <button type="button" class="btn small" data-t="105">105 s, before the attack</button>
+          <button type="button" class="btn small" data-t="158">158 s</button>
+          <button type="button" class="btn small" data-t="206">206 s</button>
+        </div>
+      </div>
+      <div class="chart" id="tp-plot"></div>
+      <div class="readout" id="tp-read" aria-live="polite"></div>
+      <p class="note-sm" id="tp-bars-cap" style="margin-top:.9rem;font-family:Archivo,sans-serif;font-weight:700;color:var(--ink-soft)"></p>
+      <div class="chart" id="tp-bars"></div>
+      <div id="tp-series-wrap" style="display:none">
+        <p class="note-sm" style="font-family:Archivo,sans-serif;font-weight:700;color:var(--ink-soft)">Asymmetry over the whole recording: <span style="color:var(--auth)">&Delta; E&minus;L</span> and <span style="color:var(--extra)">&Delta; VE&minus;VL</span>, change from pre-attack</p>
+        <div class="chart" id="tp-series"></div>
+      </div>
+    </div>
+    <figcaption><b>Fig 4.</b> In the model, the DLL places Prompt where Early and Late balance; switch to seven taps to see what the outer taps add. With a counterfeit 1.5 chips late, the three-tap metrics do not move at all, while VL sees it. The recorded view shows one-second averages from the software receiver tracking TEXBAT ds3, satellite PRN 6. At 206 s Early and Late are still equal (0.37) while VE has turned strongly negative. In the time series, the E&minus;L asymmetry produces short spikes that the loop quickly removes, while the VE&minus;VL asymmetry swings for tens of seconds.</figcaption>
+  </figure>
+
+  <h3 class="col">From shape to alarm</h3>
+  <div class="col">
+    <p>The detector works on one-second windows. For every tap <i>k</i> it sums 1,000 one-millisecond correlation results, <i>S<sub>k</sub></i> = &Sigma; sign(<i>I</i><sub>P</sub>)&thinsp;<i>I<sub>k</sub></i>. Multiplying by the sign of Prompt removes the 50&nbsp;bit/s navigation data, which flips the sign of the whole correlation. The Prompt sum itself serves as the measure of received power.</p>
+
+    <p>After five windows for the tracking loops to settle, the detector spends 32 windows learning the mean and variance of every metric. It then scores each new window with a <em class="term">z-test</em>, the distance from the learned mean in standard deviations, and raises an alarm when |<i>z</i>| exceeds its threshold in two consecutive windows. A gradual drag can stay below that threshold indefinitely, so a two-sided <em class="term">CUSUM</em> test also runs on the E&minus;L asymmetry. CUSUM accumulates small deviations that exceed an allowance and alarms when the running sum crosses a limit, which catches slow drifts that no single window reveals.</p>
+
+    <p>All thresholds were calibrated once, on the first 150&nbsp;s of the clean recording, for a 1&nbsp;% exceedance rate split between the z-test and the CUSUM, and then frozen. The second half of the clean recording was held out for evaluation. The seven-tap threshold (4.36) is higher than the three-tap threshold (4.16) because more metrics are tested in each window.</p>
+  </div>
+</section>
+
+<!-- ================= 05 ================= -->
+<section class="sec wrap" id="architecture">
+  <div class="sec-head">
+    <span class="sec-num">05</span>
+    <h2>Splitting the work between host and FPGA</h2>
+  </div>
+  <div class="col">
+    <p>The system divides its work by rate. Acquisition and the tracking loops run once per millisecond and benefit from floating point, so they stay in Python on the host. Correlation runs once per sample and must match a fixed-point model exactly, so it runs on the FPGA. At 2.048 million samples per second, seven taps with I and Q outputs need 28,672 accumulations per millisecond for a single satellite.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="panel scroll-x">
+    <svg viewBox="0 0 900 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Host computer running acquisition, tracking, link layer and reference models, connected through a USB-UART bridge to the FPGA's receiver, sample buffer, replay controller, correlator, detector and transmitter">
+      <defs>
+        <marker id="ah" markerWidth="8" markerHeight="8" refX="6.5" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="#41535E"/></marker>
+        <marker id="ahx" markerWidth="8" markerHeight="8" refX="6.5" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="#C8871B"/></marker>
+      </defs>
+      <text x="40" y="34" font-family="JetBrains Mono, monospace" font-size="11" letter-spacing="1.4" fill="#6F818B">FIG 5. SYSTEM ARCHITECTURE</text>
+      <rect x="24" y="50" width="304" height="400" rx="4" fill="#F6F9FA" stroke="#D6DFE4"/>
+      <text x="40" y="72" font-family="Archivo, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2" fill="#41535E">HOST PC &#183; PYTHON</text>
+      <rect x="470" y="50" width="410" height="400" rx="4" fill="#F4FAFA" stroke="#0D6E78" stroke-opacity=".45"/>
+      <text x="486" y="72" font-family="Archivo, sans-serif" font-size="11" font-weight="700" letter-spacing="1.2" fill="#0A5A63">FPGA &#183; GW5A-LV25 &#183; 50 MHz &#183; VERILOG</text>
+
+      <g font-family="Archivo, sans-serif" font-size="13" font-weight="700" fill="#132029">
+        <rect x="44" y="86" width="264" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="58" y="107">TEXBAT recording</text>
+        <rect x="44" y="156" width="264" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="58" y="177">Acquisition</text>
+        <rect x="44" y="226" width="264" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="58" y="247">Tracking loops, every 1 ms</text>
+        <rect x="44" y="296" width="264" height="50" rx="3" fill="#fff" stroke="#41535E"/>
+        <text x="58" y="317">Link layer</text>
+        <rect x="44" y="380" width="264" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="58" y="401">Bit-exact reference models</text>
+
+        <rect x="490" y="86" width="370" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="504" y="107">uart_rx &#183; proto_rx</text>
+        <rect x="490" y="156" width="176" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="504" y="177">sample_buf</text>
+        <rect x="684" y="156" width="176" height="50" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="698" y="177">replay_ctrl</text>
+        <rect x="490" y="226" width="370" height="54" rx="3" fill="#fff" stroke="#0D6E78" stroke-width="1.5"/>
+        <text x="504" y="247">correlator_channel</text>
+        <rect x="490" y="306" width="370" height="54" rx="3" fill="#fff" stroke="#C8871B" stroke-width="1.5"/>
+        <text x="504" y="327">detector_channel</text>
+        <rect x="490" y="386" width="370" height="44" rx="3" fill="#fff" stroke="#D6DFE4"/>
+        <text x="504" y="405">proto_tx &#183; uart_tx</text>
+      </g>
+      <g font-family="Source Serif 4, serif" font-size="12.5" fill="#41535E">
+        <text x="58" y="125">2.048 MS/s, 2-bit I and Q</text>
+        <text x="58" y="195">satellite, Doppler shift, code phase</text>
+        <text x="58" y="265">PLL 15 Hz, DLL 1 Hz, new FCWs</text>
+        <text x="58" y="335">paced 32-byte writes, exactly-once retry</text>
+        <text x="58" y="419">check every returned frame</text>
+        <text x="504" y="125">frame parser: checksum, length, timeout</text>
+        <text x="504" y="195">32 KiB, commit or abort</text>
+        <text x="698" y="195">2-deep FCW queue, stalls</text>
+        <text x="504" y="266">2 NCOs &#183; C/A code generator &#183; mixer &#183; 7 taps &#215; I, Q</text>
+        <text x="504" y="346">window sums &#183; SQM engine &#183; tap controller</text>
+        <text x="620" y="405">ACK, RESULT, DETECT frames</text>
+      </g>
+
+      <g stroke="#41535E" stroke-width="1.3" fill="none" marker-end="url(#ah)">
+        <path d="M176 136 V152"/><path d="M176 206 V222"/>
+        <path d="M150 276 V292"/>
+        <path d="M200 296 V280"/>
+        <path d="M176 346 V376"/>
+        <path d="M578 136 V152"/><path d="M772 136 V152"/>
+        <path d="M666 181 H680"/>
+        <path d="M578 206 V222"/><path d="M772 206 V222"/>
+        <path d="M640 280 V302"/>
+        <path d="M490 262 H480 V408 H486"/>
+        <path d="M640 360 V382"/>
+      </g>
+      <g stroke="#C8871B" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#ahx)">
+        <path d="M842 306 V284"/>
+      </g>
+      <text x="836" y="297" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="11" fill="#8A5E10">tap_en, 3 or 7</text>
+      <text x="520" y="296" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#6F818B">14 sums / ms</text>
+
+      <!-- link -->
+      <rect x="338" y="86" width="124" height="344" rx="4" fill="#F6F9FA" stroke="#D6DFE4"/>
+      <text x="399" y="214" text-anchor="middle" font-family="Archivo, sans-serif" font-size="11.5" font-weight="700" fill="#41535E">USB-UART</text>
+      <text x="399" y="231" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#6F818B">BL616</text>
+      <text x="399" y="247" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#6F818B">2 Mbaud</text>
+      <g stroke="#41535E" stroke-width="1.5" fill="none" marker-end="url(#ah)">
+        <path d="M308 312 H350 V111 H486"/>
+        <path d="M486 412 H448 V330 H312"/>
+      </g>
+      <text x="356" y="102" font-family="JetBrains Mono, monospace" font-size="10" fill="#41535E">DATA, FCW, control</text>
+      <text x="354" y="323" font-family="JetBrains Mono, monospace" font-size="10" fill="#41535E">RESULT, DETECT, ACK</text>
+    </svg>
+    </div>
+    <figcaption><b>Fig 5.</b> The tap-enable signal (dashed) is the only way the detector influences the correlator. The detector reads the correlator's sums and never touches samples or frequency words, and it is off after reset.</figcaption>
+  </figure>
+
+  <div class="col">
+    <p><strong>Lockstep replay.</strong> After each one-millisecond code period the FPGA returns the 14 correlator sums in a RESULT frame. The host runs its tracking loops and answers with <em class="term">frequency control words</em> (FCWs), the numbers that set the replica's code rate and carrier frequency, for the period after next. The FPGA holds two FCWs in a queue and stalls if the next one has not arrived. Replay is therefore deterministic at any host speed, which is what allows a bit-exact comparison with a model that applies each FCW exactly one period late.</p>
+
+    <p><strong>Buffered replay instead of streaming.</strong> The serial link is far slower than real time, so samples are sent ahead into a 32&nbsp;KiB block-RAM ring buffer. Each data frame is written to a tentative pointer and committed only when its checksum passes, so a corrupted frame can never be played.</p>
+
+    <p><strong>An isolated detector.</strong> The detector only reads the correlator's dumps. Its single output toward the correlator is the tap-enable mask, and its reset includes every command that reloads the channel. A bug in the detector can change which taps are enabled but cannot corrupt a sample or a frequency word.</p>
+  </div>
+</section>
+
+<!-- ================= 06 ================= -->
+<section class="sec wrap" id="correlator">
+  <div class="sec-head">
+    <span class="sec-num">06</span>
+    <h2>Inside the correlator</h2>
+  </div>
+  <div class="col">
+    <p>The correlator accepts one sample per clock through a short pipeline. Each design choice below serves two goals: keep the logic small, and keep every output identical to the Python model.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="panel scroll-x">
+    <svg viewBox="0 0 900 310" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Correlator datapath: carrier NCO and lookup table feed the mixer; code NCO drives the C/A generator and tap selection; mixer output and tap chips feed seven I and Q accumulators that dump every code period">
+      <defs><marker id="ad" markerWidth="8" markerHeight="8" refX="6.5" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="#41535E"/></marker></defs>
+      <text x="24" y="30" font-family="JetBrains Mono, monospace" font-size="11" letter-spacing="1.4" fill="#6F818B">FIG 6. CORRELATOR DATAPATH, ONE SAMPLE PER CLOCK</text>
+      <g font-family="Archivo, sans-serif" font-size="13" font-weight="700" fill="#132029">
+        <rect x="24" y="52" width="176" height="56" rx="3" fill="#E6ECEF" stroke="#C2CFD6"/><text x="38" y="75">Carrier NCO</text>
+        <rect x="236" y="52" width="196" height="56" rx="3" fill="#fff" stroke="#C2CFD6"/><text x="250" y="75">Carrier table</text>
+        <rect x="24" y="146" width="176" height="56" rx="3" fill="#fff" stroke="#C2CFD6"/><text x="38" y="169">Sample</text>
+        <rect x="236" y="146" width="196" height="56" rx="3" fill="#E6ECEF" stroke="#0D6E78"/><text x="250" y="169">Carrier mixer</text>
+        <rect x="24" y="240" width="176" height="56" rx="3" fill="#E6ECEF" stroke="#C2CFD6"/><text x="38" y="263">Code NCO</text>
+        <rect x="236" y="240" width="196" height="56" rx="3" fill="#E6ECEF" stroke="#C2CFD6"/><text x="250" y="263">C/A generator</text>
+        <rect x="470" y="240" width="150" height="56" rx="3" fill="#fff" stroke="#C2CFD6"/><text x="484" y="263">Tap select</text>
+        <rect x="672" y="146" width="206" height="150" rx="3" fill="#E6ECEF" stroke="#0D6E78"/><text x="686" y="169">Accumulate and dump</text>
+      </g>
+      <g font-family="Source Serif 4, serif" font-size="12" fill="#41535E">
+        <text x="38" y="93">32-bit phase accumulator</text>
+        <text x="250" y="93">8 sectors, values &#177;1, &#177;2</text>
+        <text x="38" y="187">2-bit I and Q, &#177;1 or &#177;3</text>
+        <text x="250" y="187">shift and negate only</text>
+        <text x="38" y="281">32-bit, carry = next chip</text>
+        <text x="250" y="281">G1, G2 LFSRs: prev, chip, next</text>
+        <text x="484" y="281">by quarter chip</text>
+        <text x="686" y="190">7 taps &#215; I, Q</text>
+        <text x="686" y="208">16-bit running sums</text>
+        <text x="686" y="226">disabled taps hold still, read 0</text>
+        <text x="686" y="244">tap set latched at period start</text>
+        <text x="686" y="278" font-family="JetBrains Mono, monospace" font-size="11" fill="#0A5A63">&#8594; 14 sums per 1 ms period</text>
+      </g>
+      <g stroke="#41535E" stroke-width="1.4" fill="none" marker-end="url(#ad)">
+        <path d="M200 80 H232"/>
+        <path d="M334 108 V142"/>
+        <path d="M200 174 H232"/>
+        <path d="M432 174 H668"/>
+        <path d="M200 268 H232"/>
+        <path d="M432 268 H466"/>
+        <path d="M620 268 H668"/>
+        <path d="M112 240 V224 H545 V236"/>
+      </g>
+      <text x="466" y="166" font-family="JetBrains Mono, monospace" font-size="11" fill="#41535E">mixed I, Q, at most &#177;9</text>
+      <text x="446" y="218" font-family="JetBrains Mono, monospace" font-size="11" fill="#41535E">code phase[31:30]</text>
+      <text x="625" y="260" font-family="JetBrains Mono, monospace" font-size="10" fill="#41535E">7 chips</text>
+    </svg>
+    </div>
+    <figcaption><b>Fig 6.</b> The datapath processes one sample per clock. Two numerically controlled oscillators set the replica's timing, and every tap reads one of only three chips: the previous, the current or the next. Shaded blocks are registered. A side-band register carries each sample's chips and period flag beside the mixer, so everything belonging to one sample reaches the accumulators on the same clock.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h3>Generating the code with shift registers</h3>
+    <p>Storing a 1,023-chip code for each of 32 satellites would be simple but wasteful. The design instead implements the two 10-bit <em class="term">linear-feedback shift registers</em> (LFSRs) from the GPS specification, G1 = 1 + <i>x</i><sup>3</sup> + <i>x</i><sup>10</sup> and G2 = 1 + <i>x</i><sup>2</sup> + <i>x</i><sup>3</sup> + <i>x</i><sup>6</sup> + <i>x</i><sup>8</sup> + <i>x</i><sup>9</sup> + <i>x</i><sup>10</sup>. Each satellite's code is the output of G1 combined with two selected stages of G2, so one small table of stage pairs covers all 32 satellites.</p>
+    <p>The Early and Late taps need the chips before and after the current one. Rather than adding a delay line, the design computes them from the register state directly: one step forward is the next state, and one step backward can be solved from the feedback equation, because a shift loses only one bit and the feedback determines it.</p>
+  </div>
+<pre><code><span class="c">// ca_code_gen.v: neighbouring chips read straight from the LFSR state</span>
+<span class="k">wire</span>       g1_prev0 = g1[9] ^ g1[6];
+<span class="k">wire</span> [9:0] g2_prev  = {g2[8:0], g2[9] ^ g2[7] ^ g2[6] ^ g2[3] ^ g2[1] ^ g2[0]};
+<span class="k">assign</span> chip_prev = g1_prev0 ^ g2_prev[tap_psn[7:4]] ^ g2_prev[tap_psn[3:0]];</code></pre>
+
+  <div class="col">
+    <h3>Phase accumulators as oscillators</h3>
+    <p>Timing comes from two <em class="term">numerically controlled oscillators</em> (NCOs). Each is a 32-bit register that adds a frequency control word on every sample and wraps around. For the code, a carry out of the top bit means the replica has advanced one chip. For the carrier, the top three bits are the phase. The frequency resolution is <i>f</i><sub>s</sub>&thinsp;/&thinsp;2<sup>32</sup> &asymp; 0.48&nbsp;mHz, far finer than the loops need.</p>
+  </div>
+  <div class="eq">
+    FCW = round(<span class="frac"><span><i>f</i></span><span><i>f</i><sub>s</sub></span></span> &middot; 2<sup>32</sup>)
+    &emsp; e.g. &emsp; <span class="frac"><span>1.023 MHz</span><span>2.048 MHz</span></span> &middot; 2<sup>32</sup> = 2,145,386,496
+  </div>
+
+  <div class="col">
+    <h3>An eight-sector carrier</h3>
+    <p>Before correlation, the signal must be rotated by the replica carrier to remove its residual frequency. A full-precision sine table would feed wide multipliers. The design divides each carrier cycle into eight 45&deg; sectors and stores one value per sector for cosine and sine, taken at the middle of the sector and quantized to {&minus;2, &minus;1, +1, +2}. Because no entry is zero and the magnitudes alternate between 1 and 2, the table approximates a rotation closely: the computed loss against an ideal carrier is 0.25&nbsp;dB.</p>
+  </div>
+
+  <figure>
+    <div class="panel">
+    <svg viewBox="0 0 560 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ideal cosine compared with the eight-sector carrier table values">
+      <text x="20" y="24" font-family="JetBrains Mono, monospace" font-size="11" letter-spacing="1.4" fill="#6F818B">FIG 7. COSINE TABLE, ONE CARRIER CYCLE</text>
+      <g stroke="#E8EEF1"><line x1="60" x2="540" y1="56" y2="56"/><line x1="60" x2="540" y1="80" y2="80"/><line x1="60" x2="540" y1="128" y2="128"/><line x1="60" x2="540" y1="152" y2="152"/></g>
+      <line x1="60" x2="540" y1="104" y2="104" stroke="#D6DFE4"/>
+      <g font-family="JetBrains Mono, monospace" font-size="10" fill="#6F818B" text-anchor="end">
+        <text x="52" y="60">+2</text><text x="52" y="84">+1</text><text x="52" y="108">0</text><text x="52" y="132">&#8722;1</text><text x="52" y="156">&#8722;2</text>
+      </g>
+      <path id="cosine" fill="none" stroke="#9DAEB7" stroke-width="1.5" stroke-dasharray="4 3" d=""/>
+      <path fill="none" stroke="#0D6E78" stroke-width="2.4" d="M60 56 H120 V80 H180 V128 H240 V152 H360 V128 H420 V80 H480 V56 H540"/>
+      <g stroke="#D6DFE4" stroke-width="1">
+        <line x1="120" x2="120" y1="160" y2="168"/><line x1="180" x2="180" y1="160" y2="168"/><line x1="240" x2="240" y1="160" y2="168"/><line x1="300" x2="300" y1="160" y2="168"/><line x1="360" x2="360" y1="160" y2="168"/><line x1="420" x2="420" y1="160" y2="168"/><line x1="480" x2="480" y1="160" y2="168"/>
+      </g>
+      <g font-family="JetBrains Mono, monospace" font-size="10" fill="#6F818B" text-anchor="middle">
+        <text x="60" y="182">0&#176;</text><text x="180" y="182">90&#176;</text><text x="300" y="182">180&#176;</text><text x="420" y="182">270&#176;</text><text x="540" y="182">360&#176;</text>
+      </g>
+      <text x="300" y="203" text-anchor="middle" font-family="Archivo, sans-serif" font-size="10.5" font-weight="700" fill="#6F818B">CARRIER PHASE (TOP 3 BITS OF THE NCO SELECT THE SECTOR)</text>
+    </svg>
+    </div>
+    <figcaption><b>Fig 7.</b> The teal staircase is the stored cosine; the dashed curve is 2.2&thinsp;cos&thinsp;&theta; for comparison. The sine table is the same staircase shifted by 90&deg;.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h3>Mixing without multipliers</h3>
+    <p>With 2-bit samples in {&plusmn;1, &plusmn;3} and carrier values in {&plusmn;1, &plusmn;2}, every product is the sample, possibly doubled and possibly negated. Doubling is a one-bit shift and negation is a two's complement, so the mixer needs no multiplier at all.</p>
+  </div>
+<pre><code><span class="c">// carrier_mixer.v: multiply by a table value in {-2,-1,+1,+2}; c[0] = 1 for |c| = 1, c[2] = sign</span>
+<span class="k">function</span> <span class="k">signed</span> [3:0] scale(<span class="k">input signed</span> [2:0] v, <span class="k">input signed</span> [2:0] c);
+    <span class="k">reg signed</span> [3:0] m;
+    <span class="k">begin</span>
+        m     = c[0] ? {v[2], v} : {v, 1'b0};   <span class="c">// x1 (sign-extend) or x2 (shift)</span>
+        scale = c[2] ? -m : m;                   <span class="c">// negate for negative levels</span>
+    <span class="k">end</span>
+<span class="k">endfunction</span></code></pre>
+  <div class="col">
+    <p>Written with the <code>*</code> operator, the synthesis tool built general multipliers costing about 184 LUTs plus 131 wide multiplexers. This form costs 12 LUTs, and no DSP block is used anywhere in the design.</p>
+
+    <h3>Quarter-chip tap selection</h3>
+    <p>Every tap offset is a whole number of quarter chips, and no offset exceeds one chip. Each tap therefore reads the previous, current or next chip, and which one depends only on which quarter of the current chip the code phase is in, the top two bits of the code NCO. Each tap is at most a two-input multiplexer.</p>
+  </div>
+
+  <div class="tbl">
+    <table>
+      <thead><tr><th class="l">Tap</th><th class="l">Offset</th><th>Quarter 0</th><th>Quarter 1</th><th>Quarter 2</th><th>Quarter 3</th></tr></thead>
+      <tbody>
+        <tr><td>VE</td><td class="l num">+1</td><td class="num">next</td><td class="num">next</td><td class="num">next</td><td class="num">next</td></tr>
+        <tr><td>E</td><td class="l num">+0.5</td><td class="num">cur</td><td class="num">cur</td><td class="num">next</td><td class="num">next</td></tr>
+        <tr><td>EM</td><td class="l num">+0.25</td><td class="num">cur</td><td class="num">cur</td><td class="num">cur</td><td class="num">next</td></tr>
+        <tr class="hi"><td>P</td><td class="l num">0</td><td class="num">cur</td><td class="num">cur</td><td class="num">cur</td><td class="num">cur</td></tr>
+        <tr><td>LM</td><td class="l num">&minus;0.25</td><td class="num">prev</td><td class="num">cur</td><td class="num">cur</td><td class="num">cur</td></tr>
+        <tr><td>L</td><td class="l num">&minus;0.5</td><td class="num">prev</td><td class="num">prev</td><td class="num">cur</td><td class="num">cur</td></tr>
+        <tr><td>VL</td><td class="l num">&minus;1</td><td class="num">prev</td><td class="num">prev</td><td class="num">prev</td><td class="num">prev</td></tr>
+      </tbody>
+    </table>
+    <p class="tbl-cap"><b>Table 1.</b> Which chip each tap reads, by quarter of the current chip (from <code>rtl/tap_select.v</code>). Positive offsets are early.</p>
+  </div>
+
+  <div class="col">
+    <h3>Accumulate and dump, sized not to overflow</h3>
+    <p>Each tap has an I and a Q accumulator that adds the mixed sample when its chip is 0 and subtracts it when the chip is 1. At the first sample of each new code period the finished sums are copied out, or <em class="term">dumped</em>, and the accumulators restart from that sample, so no sample is lost or counted twice.</p>
+    <p>The mixed values never exceed &plusmn;9, so a 16-bit signed accumulator can absorb 32,767&thinsp;/&thinsp;9 = 3,640 samples. One period holds about 2,048 samples, so the sums cannot overflow and no saturation logic is needed. A disabled tap's accumulator holds its value, which avoids switching activity, and reports zero. The set of enabled taps is captured only at a period boundary, so a period is always integrated with one fixed set of taps.</p>
+
+    <h3>Getting the period boundary exactly right</h3>
+    <p>A new FCW must take effect on exactly the clock edge that starts a code period, or the hardware stops matching the model. The oscillator provides a look-ahead signal, <code>period_next</code>, that is high in the clock before that edge, so the replay controller can present the queued FCW in time. A held flag keeps it high through gaps between samples. This was the only change to the shared correlator logic during integration; deleting the held flag fails all three end-to-end tests.</p>
+  </div>
+</section>
+
+<!-- ================= 07 ================= -->
+<section class="sec wrap" id="detector">
+  <div class="sec-head">
+    <span class="sec-num">07</span>
+    <h2>A detector in integer arithmetic</h2>
+  </div>
+  <div class="col">
+    <p>The detector is integer-only so that the hardware and its Python model can agree exactly. Window sums are 26 bits wide. Shape metrics are fixed-point numbers with 16 fractional bits, and the learned mean and variance are kept as scaled integer sums. Wherever the floating-point algorithm would divide or take a square root, the fixed-point version rearranges the comparison instead. The z-test, for example, compares squares:</p>
+  </div>
+  <div class="eq">
+    |<i>z</i>| &gt; <i>h</i> &emsp;&hArr;&emsp; <i>d</i><sup>2</sup> &middot; 2<sup>14</sup> &gt; <i>H</i><sub>2</sub> &middot; <i>V</i>,
+    &emsp; <i>d</i> = <i>X</i> &minus; mean, &ensp; <i>H</i><sub>2</sub> = <i>h</i><sup>2</sup> in Q8.8
+  </div>
+  <div class="col">
+    <p>A window completes only once per second, so throughput is not a concern, and area is. The detector uses one shared sequential multiplier, divider and square-root unit. A window's arithmetic takes about 919 clocks, while the next correlator dump is at least 2,047 clocks away.</p>
+  </div>
+  <div class="deep">
+    <span class="tag">How close is fixed point to floating point?</span>
+    <p>Run over every clean window with seven taps, the worst difference between any fixed-point metric and the floating-point research code was 1.53&nbsp;&times;&nbsp;10<sup>&minus;5</sup>, one least-significant bit of a value with 16 fractional bits. Shape-alarm decisions agreed with the floating-point detector in 99.5 to 100&nbsp;% of windows across all data sets. <span class="ev model">Model</span></p>
+  </div>
+</section>
+
+<!-- ================= 08 ================= -->
+<section class="sec wrap" id="adaptive">
+  <div class="sec-head">
+    <span class="sec-num">08</span>
+    <h2>Adaptive three/seven-tap correlation</h2>
+  </div>
+  <div class="col">
+    <p>Seven taps give the detector three times as many shape metrics, but they also run 14 accumulators instead of 6, for every sample, all the time. Most of that work is wasted: on clean signal the outer taps report a peak that has not changed. The adaptive controller keeps the correlator at three taps by default and enables all seven only when the wider view is likely to matter.</p>
+    <ul>
+      <li><strong>Calibration uses seven taps</strong>, because the outer-tap references have to be learned.</li>
+      <li><strong>A scheduled scan</strong> enables seven taps in every tenth window. It keeps the outer-tap references current and bounds how long a distortion visible only to the outer taps can go unnoticed.</li>
+      <li><strong>A trigger</strong> enables seven taps and holds them for a five-window dwell. A trigger is a z-score above a suspicion level of 3.20, set below the alarm thresholds, any threshold exceedance, a CUSUM past half its limit, an alarm, or optionally a power exceedance.</li>
+    </ul>
+    <p>Because suspicion arrives before an alarm and the dwell spans several windows, one borderline window cannot make the mode flicker. In the RTL the whole policy reduces to one line:</p>
+  </div>
+<pre><code><span class="c">// tap_controller.v: 7 taps while dwelling, or on a scheduled scan</span>
+mode7 &lt;= dwell_next != 0 || index_next == 0;</code></pre>
+  <div class="col">
+    <p>Switching has a timing subtlety. The correlator captures the tap mask only at a period start, so a new set reaches the dumps two dumps after the window that chose it. The first dump after a switch from three to seven taps was computed with only three taps. The detector skips it rather than reading the missing taps as zeros.</p>
+    <p>Adapting also has a cost. Outer-tap references update only in seven-tap windows, so they are slightly staler than in an always-seven design. An attack visible only to the outer taps is seen only after a scan or a trigger brings them in.</p>
+
+    <h3>What adapting buys in simulation <span class="ev model">Model</span></h3>
+    <p>The fixed-point model compared the three policies over every TEXBAT satellite and over synthetic attacks injected into the clean recording, with counterfeit peaks offset by 0.25 to 1.5 chips or slowly dragged.</p>
+  </div>
+
+  <div class="tbl wide">
+    <table>
+      <thead><tr><th class="l">Fixed-point model, frozen thresholds</th><th>Always 3 taps</th><th>Always 7 taps</th><th>Adaptive 3/7</th></tr></thead>
+      <tbody>
+        <tr><td>TEXBAT ds2 and ds3 satellites detected</td><td class="num">21/21</td><td class="num">21/21</td><td class="num">21/21</td></tr>
+        <tr><td>Median latency, ds2 / ds3 (shape and power)</td><td class="num">2 s / 5 s</td><td class="num">2 s / 5 s</td><td class="num">2 s / 5 s</td></tr>
+        <tr class="hi"><td>Injected attack 1.5 chips away: detected; median latency</td><td class="num"><span class="miss">2/4</span>; 30 s</td><td class="num">4/4; 2 s</td><td class="num">4/4; 6.5 s</td></tr>
+        <tr><td>False-alarm events, about 1,650 held-out clean windows</td><td class="num">2</td><td class="num">2</td><td class="num">2</td></tr>
+        <tr><td>Clean windows using seven taps</td><td class="num">0 %</td><td class="num">100 %</td><td class="num">19 %</td></tr>
+        <tr class="hi"><td>Tap operations per sample, clean data</td><td class="num">3.00</td><td class="num">7.00</td><td class="num"><strong>3.75</strong></td></tr>
+      </tbody>
+    </table>
+    <p class="tbl-cap"><b>Table 2.</b> From <code>results/stage7/modes.md</code> and <code>modes.json</code>. On TEXBAT all three policies perform the same, largely because the power path detects both attacks quickly. The difference appears with the 1.5-chip attack, whose counterfeit peak lies outside the Early&ndash;Late span: three taps miss two of four satellites. Adaptive finds all four, more slowly, because a scan or trigger must first bring in the outer taps. Both false-alarm events in every mode come from the CUSUM on one satellite. Latencies are signal time after an onset estimated from a 1&nbsp;dB change in received power.</p>
+  </div>
+
+  <div class="col">
+    <p>On held-out clean data the adaptive policy runs 3.75 tap operations per sample instead of 7, 46&nbsp;% fewer, while keeping the seven-tap detector's view beyond the Early&ndash;Late span.</p>
+
+    <h3>Fewer tap operations are not proportionally less power <span class="ev rtl">RTL sim</span></h3>
+    <p>A tap operation is a count of enabled accumulators, not a measure of energy. To see how much switching activity disabling taps actually removes, the RTL was simulated with fixed three- and seven-tap masks on 20,544 real samples and every bit transition was counted.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="panel">
+    <svg viewBox="0 0 860 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Simulated bit transitions per correlator block with three and seven taps; only the accumulator running sums differ">
+      <text x="24" y="28" font-family="JetBrains Mono, monospace" font-size="11" letter-spacing="1.4" fill="#6F818B">FIG 8. SIMULATED BIT TRANSITIONS BY BLOCK, 10 CODE PERIODS</text>
+      <g stroke="#E8EEF1"><line x1="250" x2="250" y1="46" y2="262"/><line x1="380" x2="380" y1="46" y2="262"/><line x1="510" x2="510" y1="46" y2="262"/><line x1="640" x2="640" y1="46" y2="262"/><line x1="770" x2="770" y1="46" y2="262"/></g>
+      <line x1="250" x2="250" y1="46" y2="262" stroke="#D6DFE4"/>
+      <g font-family="JetBrains Mono, monospace" font-size="10" fill="#6F818B" text-anchor="middle">
+        <text x="250" y="280">0</text><text x="380" y="280">0.5 M</text><text x="510" y="280">1.0 M</text><text x="640" y="280">1.5 M</text><text x="770" y="280">2.0 M</text>
+      </g>
+      <g font-family="JetBrains Mono, monospace" font-size="11" fill="#41535E" text-anchor="end">
+        <text x="238" y="66">NCOs + C/A code</text>
+        <text x="238" y="102">accumulator running sums</text>
+        <text x="238" y="138">accumulator, other registers</text>
+        <text x="238" y="174">sample registers, top</text>
+        <text x="238" y="210">carrier mixer</text>
+        <text x="238" y="246">tap select</text>
+      </g>
+      <!-- 1 M = 260 px -->
+      <g>
+        <rect x="250" y="54" width="599.6" height="9" fill="#0D6E78"/><rect x="250" y="64" width="599.6" height="9" fill="#C8871B"/>
+        <rect x="250" y="90" width="92.5" height="9" fill="#0D6E78"/><rect x="250" y="100" width="216.5" height="9" fill="#C8871B"/>
+        <rect x="250" y="126" width="162.9" height="9" fill="#0D6E78"/><rect x="250" y="136" width="162.9" height="9" fill="#C8871B"/>
+        <rect x="250" y="162" width="148.6" height="9" fill="#0D6E78"/><rect x="250" y="172" width="148.7" height="9" fill="#C8871B"/>
+        <rect x="250" y="198" width="108.4" height="9" fill="#0D6E78"/><rect x="250" y="208" width="108.4" height="9" fill="#C8871B"/>
+        <rect x="250" y="234" width="14.7" height="9" fill="#0D6E78"/><rect x="250" y="244" width="14.7" height="9" fill="#C8871B"/>
+      </g>
+      <g font-family="JetBrains Mono, monospace" font-size="10" fill="#41535E">
+        <text x="472" y="104" fill="#132029" font-weight="700">0.36 M vs 0.83 M: 57 % fewer</text>
+      </g>
+      <g font-family="JetBrains Mono, monospace" font-size="10.5">
+        <rect x="250" y="296" width="12" height="9" fill="#0D6E78"/><text x="268" y="305" fill="#41535E">3 taps</text>
+        <rect x="330" y="296" width="12" height="9" fill="#C8871B"/><text x="348" y="305" fill="#41535E">7 taps</text>
+        <text x="836" y="305" text-anchor="end" fill="#132029" font-weight="700">whole correlator: 4.33 M vs 4.81 M, 10 % fewer</text>
+      </g>
+    </svg>
+    </div>
+    <figcaption><b>Fig 8.</b> Icarus zero-delay simulation of the committed RTL on 20,544 samples of clean signal (<code>results/stage7/switching_activity.md</code>). Disabling taps removes 57&nbsp;% of the transitions in the accumulators, but the oscillators, code generator, mixer and sample registers toggle identically in both modes and dominate the total. No glitches, routing or clock tree are modelled, and no power was measured or estimated.</figcaption>
+  </figure>
+
+  <div class="col">
+    <p>Weighted by the adaptive policy's seven-tap share, the estimated reduction in correlator switching activity is about 8&nbsp;% on clean data and 2 to 3&nbsp;% during attacks. Because most activity sits in the shared front end, sharing the oscillators and code generator across receiver channels may save more than switching taps does. The honest summary is that adaptive correlation saves tap operations substantially and switching activity modestly, and that its value in a real receiver depends on a power measurement this project did not make.</p>
+  </div>
+</section>
+
+<!-- ================= 09 ================= -->
+<section class="sec wrap" id="board">
+  <div class="sec-head">
+    <span class="sec-num">09</span>
+    <h2>On the physical FPGA</h2>
+  </div>
+  <div class="col">
+    <p>The design runs on a Sipeed Tang Primer 25K with a Gowin GW5A-LV25 FPGA (23,040 LUT4s) at 50&nbsp;MHz. Bitstreams were built with the open-source Yosys, nextpnr-himbaechel and gowin_pack flow and loaded over JTAG into configuration memory; the board's flash was never written.</p>
+  </div>
+
+  <figure class="wide">
+    <img src="figures/setup.jpg" alt="Laptop displaying recorded SpoofGuard hardware results next to the Tang Primer 25K board connected by a USB-C cable" style="display:block;width:100%;height:auto;border-radius:4px;border:1px solid var(--rule)">
+    <figcaption><b>Fig 9.</b> The test setup during the adaptive board run: the host laptop and the FPGA board, joined by one USB-C cable that carries JTAG and the serial link.</figcaption>
+  </figure>
+
+  <div class="col">
+    <h3>The serial link shaped the protocol</h3>
+    <p>Stress tests of the board's USB-UART bridge produced the most consequential finding of the bring-up. Writes of up to 64 bytes always arrived intact at 115,200 baud, 1&nbsp;Mbaud and 2&nbsp;Mbaud, while writes of 96 bytes or more always lost their middle. This points to a buffer of about 64 bytes in the bridge firmware with no flow control. In every run within those limits, bytes were lost but never corrupted. <span class="ev board">Board</span></p>
+    <p>The host therefore sends paced 32-byte writes at 2&nbsp;Mbaud, and the protocol was designed to recover from lost bytes without ever duplicating or dropping a sample. The difficult case is a good frame whose acknowledgment is lost: resending it would duplicate samples. The host never resends blindly. It waits until the FPGA is quiet and asks what was received.</p>
+  </div>
+
+  <figure>
+    <div class="panel">
+    <svg viewBox="0 0 560 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Exactly-once recovery: a data frame is committed but its acknowledgment is lost; the host pings the FPGA and decides from the reported free space whether to resend">
+      <defs>
+        <marker id="as" markerWidth="8" markerHeight="8" refX="6.5" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="#41535E"/></marker>
+      </defs>
+      <text x="20" y="24" font-family="JetBrains Mono, monospace" font-size="11" letter-spacing="1.4" fill="#6F818B">FIG 10. EXACTLY-ONCE RECOVERY</text>
+      <text x="110" y="52" text-anchor="middle" font-family="Archivo, sans-serif" font-size="12" font-weight="700" fill="#132029">Host link layer</text>
+      <text x="450" y="52" text-anchor="middle" font-family="Archivo, sans-serif" font-size="12" font-weight="700" fill="#132029">FPGA</text>
+      <line x1="110" x2="110" y1="60" y2="270" stroke="#C2CFD6" stroke-dasharray="3 3"/>
+      <line x1="450" x2="450" y1="60" y2="270" stroke="#C2CFD6" stroke-dasharray="3 3"/>
+      <g stroke="#41535E" stroke-width="1.4" fill="none" marker-end="url(#as)">
+        <path d="M112 80 H446"/>
+        <path d="M112 186 H446"/>
+        <path d="M448 222 H114"/>
+      </g>
+      <path d="M448 118 H300" stroke="#B3362C" stroke-width="1.4" fill="none" stroke-dasharray="4 3"/>
+      <path d="M286 110 l12 16 M298 110 l-12 16" stroke="#B3362C" stroke-width="2"/>
+      <g font-family="JetBrains Mono, monospace" font-size="11" fill="#41535E">
+        <text x="280" y="74" text-anchor="middle">DATA frame, 510 samples</text>
+        <text x="456" y="100" font-size="10">checksum OK,</text>
+        <text x="456" y="112" font-size="10">commit</text>
+        <text x="380" y="134" text-anchor="middle" fill="#B3362C">ACK lost</text>
+        <text x="280" y="180" text-anchor="middle">PING</text>
+        <text x="280" y="216" text-anchor="middle">status: free space, queued FCWs, results sent</text>
+      </g>
+      <text x="122" y="154" font-family="Source Serif 4, serif" font-size="12.5" fill="#41535E" font-style="italic">no ACK: do not resend; wait until the FPGA is quiet</text>
+      <rect x="20" y="246" width="250" height="54" rx="3" fill="#D5E9EA"/>
+      <text x="32" y="268" font-family="Archivo, sans-serif" font-size="12" font-weight="700" fill="#0A5A63">free space fell by the frame length</text>
+      <text x="32" y="287" font-family="Source Serif 4, serif" font-size="12" fill="#0A5A63">the frame was taken: continue</text>
+      <rect x="290" y="246" width="250" height="54" rx="3" fill="#F6E9CE"/>
+      <text x="302" y="268" font-family="Archivo, sans-serif" font-size="12" font-weight="700" fill="#7A520F">free space unchanged</text>
+      <text x="302" y="287" font-family="Source Serif 4, serif" font-size="12" fill="#7A520F">not taken: resend the same frame</text>
+      <text x="20" y="330" font-family="Source Serif 4, serif" font-size="12" fill="#6F818B">FCW frames are recovered the same way, from the count of queued words plus results sent.</text>
+      <text x="20" y="348" font-family="Source Serif 4, serif" font-size="12" fill="#6F818B">Both tests are valid only while the FPGA is not consuming data.</text>
+    </svg>
+    </div>
+    <figcaption><b>Fig 10.</b> The host decides whether a frame was taken from the FPGA's own state, never by timing alone. In runs with injected corruption, dropped frames and lost acknowledgments, every lost acknowledgment was resolved without a duplicate (21/21, 27/27 and 32/32 in three runs), and the correlator output stayed bit-exact. <span class="ev board">Board</span></figcaption>
+  </figure>
+
+  <div class="col">
+    <h3>How the hardware was checked</h3>
+    <p>Three Python models define what the hardware must compute: the correlator, the tracking loops exactly as host and FPGA execute them together, and the detector. In simulation, 185 cocotb, host and model tests compare the RTL with these models; all 185 pass. On the board, recorded segments are replayed and every returned frame is compared with the models. The detector model is fed the FPGA's own correlator sums, so a detector comparison tests the detector alone. In adaptive mode the correlator comparison is masked: enabled taps must equal the seven-tap model, and disabled taps must read zero. Every detector frame must also arrive after its window's last result and before the next one.</p>
+    <p>Segments that start in the middle of a recording begin from the model's code phase and Doppler at that millisecond, and every detector case includes its full calibration history of 5 settling and 32 learning windows on pre-attack signal.</p>
+  </div>
+
+  <div class="tbl wide">
+    <table>
+      <thead><tr><th class="l">Board test</th><th class="l">Scope</th><th class="l">Result</th></tr></thead>
+      <tbody>
+        <tr><td>Correlator suite</td><td class="l">10 segments from all three recordings, 4 satellites, 3 and 7 taps; 670 periods, 1,372,161 samples</td><td class="l">9,380 I/Q outputs, <span class="zero">0 mismatches</span></td></tr>
+        <tr><td>Fault injection</td><td class="l">5 runs &times; 100 periods with corrupted, dropped and unacknowledged frames</td><td class="l">all bit-exact, no duplicates</td></tr>
+        <tr><td>Detector, always 7 taps</td><td class="l">clean PRN 13, ds2 PRN 7, ds3 PRN 7</td><td class="l">134/134 windows equal; no alarm on clean data; first alarms 110.3 s (ds2), 118.0 s (ds3)</td></tr>
+        <tr class="hi"><td>Adaptive run</td><td class="l">ds3 PRN 6, 54,022 periods, detector driving the taps</td><td class="l">676,308 enabled I/Q outputs bit-exact; all 80,000 disabled outputs read 0; 54,022/54,022 tap masks and 54/54 windows as predicted</td></tr>
+      </tbody>
+    </table>
+    <p class="tbl-cap"><b>Table 3.</b> <span class="ev board">Board</span> From <code>fpga/HW_LOG.md</code> and the raw records in <code>fpga/hw_results/</code>. Bit-exact agreement shows that the hardware computes exactly what the model computes. It is not a measure of detection accuracy, which comes from the model results in Section 08.</p>
+  </div>
+
+  <div class="col">
+    <h3>The FPGA choosing its own taps</h3>
+    <p>The adaptive run replayed 54 seconds of TEXBAT ds3, satellite PRN 6, starting at 71&nbsp;s, with the detector driving the correlator's taps. The case was chosen because the model predicted that it would exercise scans, a triggered switch and both alarms, and the expected window-by-window trace was committed before the board run. The replay below steps through what the FPGA reported in each one-second window.</p>
+  </div>
+
+  <figure class="wide">
+    <div class="viz" id="viz-replay">
+      <div class="viz-head">
+        <span class="viz-title">Fig 11. Replay of the recorded adaptive board run</span>
+        <span><span class="ev board">Board</span> <span class="ev model">Model</span></span>
+      </div>
+      <div class="chapters">Jump to:
+        <button type="button" class="btn small" data-w="20">Calibration</button>
+        <button type="button" class="btn small" data-w="37">First scan</button>
+        <button type="button" class="btn small" data-w="40">Three-tap monitoring</button>
+        <button type="button" class="btn small" data-w="47">Second scan</button>
+        <button type="button" class="btn small" data-w="48">Suspicion</button>
+        <button type="button" class="btn small" data-w="49">Switch and power alarm</button>
+        <button type="button" class="btn small" data-w="50">Shape alarm</button>
+      </div>
+      <div class="ctl">
+        <button type="button" class="btn" id="rp-play" aria-pressed="false">Play</button>
+        <button type="button" class="btn" id="rp-prev" aria-label="Previous window">&#8249;</button>
+        <button type="button" class="btn" id="rp-next" aria-label="Next window">&#8250;</button>
+        <label><span class="sr">Window</span><input type="range" id="rp-w" min="0" max="53" step="1" value="37" style="width:min(16rem,48vw)"></label>
+        <output id="rp-w-out" aria-live="polite"></output>
+      </div>
+      <div class="chart" id="rp-timeline"></div>
+      <div class="legend">
+        <span><i class="box" style="background:var(--auth)"></i>3 taps (FPGA)</span>
+        <span><i class="box" style="background:var(--extra)"></i>7 taps (FPGA)</span>
+        <span><i class="dot" style="background:var(--ink)"></i>committed model prediction</span>
+        <span><i class="box" style="background:var(--spoof)"></i>alarm (FPGA; white dot: model)</span>
+      </div>
+      <div class="replay-grid">
+        <div>
+          <h4>Peak shape this window <span class="ev board">from board sums</span></h4>
+          <div class="chart" id="rp-shape"></div>
+          <p class="note-sm">Solid: the FPGA's own correlator sums over the window, bit-wiped and normalized to Prompt. Dashed: the average over the 32 learning windows.</p>
+        </div>
+        <div>
+          <h4>Detector state <span class="ev board">DETECT frame</span></h4>
+          <div class="state">
+            <div class="row"><span>Phase</span><span id="rp-phase"></span></div>
+            <div class="row"><span>Taps used</span><span id="rp-taps"></span></div>
+            <div class="row"><span>Committed prediction</span><span id="rp-pred"></span></div>
+            <div class="row"><span>FPGA vs model, this window</span><span id="rp-match"></span></div>
+          </div>
+          <div class="flags" id="rp-flags"></div>
+          <div class="chart" id="rp-stats" style="margin-top:.4rem"></div>
+        </div>
+      </div>
+      <div class="story" id="rp-story" aria-live="polite"></div>
+      <div class="counters">
+        <div><b id="rp-c-sig"></b>signal replayed so far</div>
+        <div><b id="rp-c-out"></b>enabled outputs compared, 0 mismatches</div>
+        <div><b id="rp-c-win"></b>windows equal to the model</div>
+      </div>
+    </div>
+    <figcaption><b>Fig 11.</b> Tap counts, flags, alarms, CUSUM states and correlator sums are what the FPGA sent during the run (<code>fpga/hw_results/stage7_adaptive_raw.json.gz</code>). The z statistics come from the software model, because the hardware reports decisions, not z values. The run continued 20 periods past the last window, bringing the total to <span id="rp-total">676,308</span> enabled outputs. This is a replay of recorded results, not a live connection to the board.</figcaption>
+  </figure>
+
+  <div class="col">
+    <p>After learning, the measured tap sequence for windows 37 to 53 was <code>7 333333333 7 3 77777</code>, identical to the prediction. Windows 37 and 47 are scheduled scans, each followed by a return to three taps. In window 48 the power test exceeded its threshold and the shape z-score passed the suspicion level, so seven taps were used from window 49 and held while triggers continued. The power alarm followed at 121.0&nbsp;s and the shape alarm at 122.0&nbsp;s of signal time, against an estimated onset of about 119&nbsp;s for this satellite.</p>
+
+    <p>Over the windows after learning, the FPGA used 0.664 of the tap operations of an always-seven design, 34&nbsp;% fewer, even though the attack kept seven taps on for the last five windows. Over the whole run the share was 0.894, because calibration always uses seven taps.</p>
+  </div>
+
+  <div class="deep warn">
+    <span class="tag">What this run does and does not show</span>
+    <ul>
+      <li><strong>It shows implementation agreement.</strong> The case was selected using the model's own predictions, so the run establishes that the hardware does what the model does on a sequence that exercises every adaptive feature. It is not an independent measure of detection rate, false-alarm rate or how the detector generalizes.</li>
+      <li><strong>Signal time is not wall-clock time.</strong> The alarms came 2 to 3&nbsp;s after the estimated onset in the recording's own time. Replaying those 54 seconds of signal over the serial link took 4,024&nbsp;s, about 67 minutes, or 1.34&nbsp;% of real time, with one retransmission resolved exactly once.</li>
+      <li><strong>Not every path ran on hardware.</strong> Dwell expiry, triggers from suspicion or the CUSUM alone, and the always-three-tap mode were exercised only in simulation.</li>
+    </ul>
+  </div>
+
+  <div class="col">
+    <h3>Resources and timing <span class="ev est">Estimate</span></h3>
+  </div>
+  <div class="tbl">
+    <table>
+      <thead><tr><th class="l">Resource</th><th>Used</th><th>Available</th><th>Share</th></tr></thead>
+      <tbody>
+        <tr><td>LUT4</td><td class="num">6,254</td><td class="num">23,040</td><td class="num">27 %</td></tr>
+        <tr><td>Flip-flops</td><td class="num">3,525</td><td class="num">23,040</td><td class="num">15 %</td></tr>
+        <tr><td>Block RAM (sample buffer)</td><td class="num">16</td><td class="num">56</td><td class="num">28 %</td></tr>
+        <tr><td>DSP multipliers</td><td class="num">0</td><td class="num">56</td><td class="num">0 %</td></tr>
+        <tr class="hi"><td>Estimated Fmax</td><td class="num">67.6 MHz</td><td class="num">target 50 MHz</td><td class="num"></td></tr>
+      </tbody>
+    </table>
+    <p class="tbl-cap"><b>Table 4.</b> nextpnr-himbaechel 0.11.1 estimates for the bitstream used on the board, at one placement seed. These are not sign-off timing results: the same design built for 115,200 baud placed at 75.6&nbsp;MHz, so the figure varies with placement.</p>
+  </div>
+</section>
+
+<!-- ================= 10 ================= -->
+<section class="sec wrap" id="limits">
+  <div class="sec-head">
+    <span class="sec-num">10</span>
+    <h2>Limitations and future directions</h2>
+  </div>
+  <div class="col">
+    <ul>
+      <li><strong>No live RF front end.</strong> The board replays TEXBAT recordings that were digitized and resampled on the host. It has never received a live GPS signal.</li>
+      <li><strong>Not real time end to end.</strong> Replay ran at 1.3 to 1.65&nbsp;% of real time, limited by the bridge's small buffer and the stop-and-wait acknowledgment round trip, not by the FPGA. The correlator accepts one sample per clock, about 24 times real time at 50&nbsp;MHz, but that is a property of the datapath, not a demonstrated end-to-end rate. Real-time input would need about 10.5&nbsp;Mbaud with the line never idle, and a windowed protocol.</li>
+      <li><strong>Multipath.</strong> Reflections distort the peak the same way a counterfeit does, so peak monitoring can flag a signal as suspicious but cannot authenticate it.</li>
+      <li><strong>Matched and aligned attacks.</strong> An attacker who aligns delay and phase carefully enough keeps the distortion small. In TEXBAT ds2 the power path, not the shape path, caught the attack quickly.</li>
+      <li><strong>Quantization.</strong> 2-bit samples and the eight-sector carrier trade sensitivity for logic; the carrier table alone costs 0.25&nbsp;dB. Their effect on detection margins was not studied separately.</li>
+      <li><strong>False alarms are poorly constrained.</strong> Each policy produced 2 false-alarm events in about 1,650 held-out clean windows, both from one satellite's CUSUM, and neighbouring clean windows are strongly correlated (the lag-1 correlation of received power averages 0.97).</li>
+      <li><strong>Limited data.</strong> One clean recording supplies both calibration and held-out data, ds2 and ds3 share the same sky, and attack onsets are estimated from a 1&nbsp;dB change in received power.</li>
+      <li><strong>Model-selected board cases.</strong> The board runs cover one satellite per scenario and show that hardware equals model, not independent detection performance.</li>
+      <li><strong>No power measurement.</strong> The 34&nbsp;% and 46&nbsp;% figures count enabled taps. Simulated switching suggests a correlator-level reduction nearer 8&nbsp;%, and no electrical power was measured.</li>
+    </ul>
+
+    <p>The most valuable next steps concern evidence rather than features: independent recordings, including other TEXBAT scenarios and multipath-rich and live-sky data, with a separate test set; an electrical power measurement on the board; a faster host interface, such as a USB FIFO or Ethernet with a windowed protocol, for real-time operation; and a multi-channel correlator that shares its oscillators and code generator, where the simulated switching activity suggests the larger saving lies.</p>
+
+    <p>SpoofGuard is a complete path from recorded GPS signals to a hardware spoofing monitor that reproduced its bit-exact models exactly on a physical FPGA, including a run in which the hardware chose its own taps and raised alarms during a recorded attack. Whether adaptive monitoring is worth its complexity in a real receiver depends on evidence this project does not yet have, chiefly power measurements and broader data.</p>
+  </div>
+</section>
+
+<!-- ================= 11 ================= -->
+<section class="sec wrap" id="more">
+  <div class="sec-head">
+    <span class="sec-num">11</span>
+    <h2>Further reading and references</h2>
+  </div>
+  <ul class="further">
+    <li><a href="https://github.com/tshiven/SpoofGuard">Source repository</a><span>Verilog RTL, cocotb testbenches, host link and replay, Python models and signal processing.</span></li>
+    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a><span>The full write-up: detection principle, architecture, implementation, results and trade-offs.</span></li>
+    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_handoff.md">Implementation handoff</a><span>Module hierarchy, design rationale, integer equations, frozen thresholds and an evidence map for every number.</span></li>
+    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/fpga/HW_LOG.md">Hardware log</a><span>What was observed on the board at each bring-up stage, measured and inferred kept apart.</span></li>
+    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/results/stage7/README.md">Benchmark results</a><span>Three-policy comparison, switching activity and board case selection.</span></li>
+    <li><a href="https://youtu.be/rvJYRA-mBtk">Demo video</a><span>A walk through the recorded adaptive board run.</span></li>
+  </ul>
+  <ol class="refs">
+    <li>U.S. Space Force, GPS Directorate. <strong>IS-GPS-200, Navstar GPS Space Segment/Navigation User Segment Interfaces</strong>, Revision N. <a href="https://www.gps.gov/technical/icwg/">gps.gov/technical/icwg</a></li>
+    <li>T. E. Humphreys, J. A. Bhatti, D. P. Shepard and K. D. Wesson. <strong>The Texas Spoofing Test Battery: Toward a Standard for Evaluating GPS Signal Authentication Techniques.</strong> <em>Proc. ION GNSS 2012</em>, Nashville, TN, 2012. Dataset: <a href="https://radionavlab.ae.utexas.edu/texbat">radionavlab.ae.utexas.edu/texbat</a></li>
+    <li>M. L. Psiaki and T. E. Humphreys. <strong>GNSS Spoofing and Detection.</strong> <em>Proceedings of the IEEE</em>, 104(6):1258&ndash;1270, 2016. <a href="https://doi.org/10.1109/JPROC.2016.2526658">doi:10.1109/JPROC.2016.2526658</a></li>
+    <li>K. D. Wesson, D. P. Shepard, J. A. Bhatti and T. E. Humphreys. <strong>An Evaluation of the Vestigial Signal Defense for Civil GPS Anti-Spoofing.</strong> <em>Proc. ION GNSS 2011</em>, Portland, OR, 2011.</li>
+    <li>R. E. Phelts. <strong>Multicorrelator Techniques for Robust Mitigation of Threats to GPS Signal Quality.</strong> Ph.D. dissertation, Stanford University, 2001.</li>
+    <li>E. S. Page. <strong>Continuous Inspection Schemes.</strong> <em>Biometrika</em>, 41(1&ndash;2):100&ndash;115, 1954. <a href="https://doi.org/10.1093/biomet/41.1-2.100">doi:10.1093/biomet/41.1-2.100</a></li>
+    <li>E. D. Kaplan and C. J. Hegarty, eds. <strong>Understanding GPS/GNSS: Principles and Applications</strong>, 3rd ed. Artech House, 2017.</li>
+    <li>Sipeed. <strong>Tang Primer 25K documentation.</strong> <a href="https://wiki.sipeed.com/hardware/en/tang/tang-primer-25k/primer-25k.html">wiki.sipeed.com</a></li>
+  </ol>
+</section>
+
+<hr>
+<footer>
+  <p>SpoofGuard &middot; Shiven Tiwari &middot; <a href="https://github.com/tshiven/SpoofGuard">github.com/tshiven/SpoofGuard</a><br>
+  Data: TEXBAT, Radionavigation Laboratory, The University of Texas at Austin</p>
+</footer>
+</main>
+<script src="assets/data/stage7.js"></script>
+<script src="assets/data/profiles.js"></script>
+<script src="assets/js/figures.js"></script>
+<script>
+/* Fig 7: draw the reference cosine (2.2 cos theta) under the table staircase. */
+(function () {
+  var p = document.getElementById('cosine'); if (!p) return;
+  var d = '';
+  for (var i = 0; i <= 96; i++) { var th = i / 96 * 2 * Math.PI, x = 60 + i * 5, y = 104 - 24 * 2.2 * Math.cos(th); d += (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1); }
+  p.setAttribute('d', d);
+})();
+</script>
+</body>
+</html>
