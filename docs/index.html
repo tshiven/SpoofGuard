@@ -29,22 +29,9 @@
   <div class="col">
     <p class="byline">
       Shiven Tiwari &middot; Electrical Engineering, UCLA &middot; December 2026<br>
-      Source: <a href="https://github.com/tshiven/SpoofGuard">github.com/tshiven/SpoofGuard</a><br>
-      <a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a> &middot;
-      <a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_handoff.md">Implementation handoff</a> &middot;
-      <a href="https://youtu.be/rvJYRA-mBtk">Demo video</a>
+      <a href="https://github.com/tshiven/SpoofGuard">GitHub</a> &middot;
+      <a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a>
     </p>
-  </div>
-
-  <div class="evkey">
-    <span class="eyebrow">Reading the evidence</span>
-    <dl>
-      <dt><span class="ev board">Board</span></dt><dd>Measured on the physical FPGA, a Sipeed Tang Primer 25K.</dd>
-      <dt><span class="ev model">Model</span></dt><dd>Fixed-point Python model or software receiver run on recorded signals.</dd>
-      <dt><span class="ev rtl">RTL sim</span></dt><dd>Simulated switching activity of the Verilog design.</dd>
-      <dt><span class="ev est">Estimate</span></dt><dd>Open-source synthesis and place-and-route estimate, not sign-off timing.</dd>
-      <dt><span class="ev illus">Illustration</span></dt><dd>A simplified model drawn to explain an idea, not a result.</dd>
-    </dl>
   </div>
 
   <nav class="toc" aria-label="Contents">
@@ -670,6 +657,18 @@ mode7 &lt;= dwell_next != 0 || index_next == 0;</code></pre>
     <p>The design runs on a Sipeed Tang Primer 25K with a Gowin GW5A-LV25 FPGA (23,040 LUT4s) at 50&nbsp;MHz. Bitstreams were built with the open-source Yosys, nextpnr-himbaechel and gowin_pack flow and loaded over JTAG into configuration memory; the board's flash was never written.</p>
   </div>
 
+  <div class="evkey">
+    <span class="eyebrow">Reading the evidence</span>
+    <p>Every result in this article is labelled by where it comes from, so that measurements on the board are never mistaken for model results or estimates.</p>
+    <dl>
+      <dt><span class="ev board">Board</span></dt><dd>Measured on the physical FPGA, a Sipeed Tang Primer 25K.</dd>
+      <dt><span class="ev model">Model</span></dt><dd>Fixed-point Python model or software receiver run on recorded signals.</dd>
+      <dt><span class="ev rtl">RTL sim</span></dt><dd>Simulated switching activity of the Verilog design.</dd>
+      <dt><span class="ev est">Estimate</span></dt><dd>Open-source synthesis and place-and-route estimate, not sign-off timing.</dd>
+      <dt><span class="ev illus">Illustration</span></dt><dd>A simplified model drawn to explain an idea, not a result.</dd>
+    </dl>
+  </div>
+
   <figure class="wide">
     <img src="figures/setup.jpg" alt="Laptop displaying recorded SpoofGuard hardware results next to the Tang Primer 25K board connected by a USB-C cable" style="display:block;width:100%;height:auto;border-radius:4px;border:1px solid var(--rule)">
     <figcaption><b>Fig 9.</b> The test setup during the adaptive board run: the host laptop and the FPGA board, joined by one USB-C cable that carries JTAG and the serial link.</figcaption>
@@ -868,7 +867,7 @@ mode7 &lt;= dwell_next != 0 || index_next == 0;</code></pre>
   </div>
   <ul class="further">
     <li><a href="https://github.com/tshiven/SpoofGuard">Source repository</a><span>Verilog RTL, cocotb testbenches, host link and replay, Python models and signal processing.</span></li>
-    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a><span>The full write-up: detection principle, architecture, implementation, results and trade-offs.</span></li>
+    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a><span>A static companion to this article covering the same detection principle, architecture, results and trade-offs.</span></li>
     <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_handoff.md">Implementation handoff</a><span>Module hierarchy, design rationale, integer equations, frozen thresholds and an evidence map for every number.</span></li>
     <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/fpga/HW_LOG.md">Hardware log</a><span>What was observed on the board at each bring-up stage, measured and inferred kept apart.</span></li>
     <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/results/stage7/README.md">Benchmark results</a><span>Three-policy comparison, switching activity and board case selection.</span></li>

@@ -617,6 +617,20 @@
     go(st.w);
   }
 
-  function boot() { initCorrelation(); initPeak(); initTaps(); initReplay(); }
+  // The evidence legend sits in Section 09; earlier labels take their definition from it as hover text.
+  function labelEvidence() {
+    var defs = {};
+    document.querySelectorAll('.evkey dt').forEach(function (dt) {
+      var tag = dt.querySelector('.ev'), dd = dt.nextElementSibling;
+      if (tag && dd) defs[tag.className.replace('ev', '').trim()] = dd.textContent;
+    });
+    document.querySelectorAll('.ev').forEach(function (e) {
+      if (e.closest('.evkey') || e.title) return;
+      var k = e.className.replace('ev', '').trim();
+      if (defs[k]) e.title = defs[k];
+    });
+  }
+
+  function boot() { labelEvidence(); initCorrelation(); initPeak(); initTaps(); initReplay(); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();

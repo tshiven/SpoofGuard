@@ -7,7 +7,7 @@ and seven correlation taps, using the wider view only when the detector has a re
 verified bit for bit against Python models, in simulation and on a physical Tang Primer 25K board replaying recorded
 spoofing attacks.
 
-**[Read the interactive technical article](https://tshiven.github.io/SpoofGuard/)** · [Watch the demo video](https://youtu.be/rvJYRA-mBtk) · [Read the technical report](docs/technical_report.md)
+**[Article](https://tshiven.github.io/SpoofGuard/)** · [Demo video](https://youtu.be/rvJYRA-mBtk) · [Technical report](docs/technical_report.md)
 
 <p align="center">
   <img src="docs/figures/board.jpg" width="49%" alt="Sipeed Tang Primer 25K Dock running SpoofGuard">
@@ -131,18 +131,25 @@ as always-seven while running 3.75 instead of 7 tap operations per sample on cle
   authenticate it.
 - **No power measurement.** Tap savings are counts of enabled taps, not measured electrical power.
 
-The [technical report](docs/technical_report.md#9-limitations-and-conclusions) discusses these in full.
+The [article](https://tshiven.github.io/SpoofGuard/#limits) and the [technical report](docs/technical_report.md#9-limitations-and-conclusions) discuss these in full.
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [Interactive article](https://tshiven.github.io/SpoofGuard/) | The project explained from the signal up, with interactive figures and a replay of the recorded board run (source in [`docs/`](docs/index.html)) |
-| [Technical report](docs/technical_report.md) | Illustrated write-up: detection principle, architecture, implementation, results and trade-offs |
+| [Article](https://tshiven.github.io/SpoofGuard/) | The main technical write-up: the project explained from the signal up, with interactive figures and a replay of the recorded board run (source in [`docs/`](docs/index.html)) |
+| [Demo video](https://youtu.be/rvJYRA-mBtk) | A walk through the recorded adaptive board run |
+| [Technical report](docs/technical_report.md) | Static companion to the article: detection principle, architecture, implementation, results and trade-offs |
+| Source code | [`rtl/`](rtl/) Verilog · [`tb/`](tb/) cocotb tests · [`host/`](host/) board link and replay · [`python/`](python/) models and signal processing |
+
+### Secondary documentation
+
+| Document | Contents |
+|---|---|
 | [Technical handoff](docs/technical_handoff.md) | Module hierarchy, design rationale, integer equations, thresholds, verification details, and where every measured result is recorded |
 | [FPGA README](fpga/README.md) | Protocol, build and programming, board commands, throughput analysis |
+| [Hardware log](fpga/HW_LOG.md) and [raw records](fpga/hw_results/) | What was observed on the board at each bring-up stage, with the raw records behind the board results |
 | [Benchmark results](results/stage7/README.md) | Three-mode comparison, switching activity, board case selection |
-| Source code | [`rtl/`](rtl/) Verilog · [`tb/`](tb/) cocotb tests · [`host/`](host/) board link and replay · [`python/`](python/) models and signal processing |
 
 ## Setup and reproduction
 

@@ -48,6 +48,8 @@ em.term{font-style:normal;font-weight:600}
 .evkey{max-width:44rem;margin:1.6rem auto 0;font-size:.86rem;line-height:1.55;color:var(--ink-soft)}
 .evkey dl{display:grid;grid-template-columns:auto 1fr;gap:.45rem .8rem;margin:.6rem 0 0}
 .evkey dt{margin:0}.evkey dd{margin:0}
+.sec .evkey{margin:1.8rem auto 2rem;padding:1rem 1.2rem;border:1px solid var(--rule);border-radius:4px}
+.evkey p{margin:.45rem 0 0}
 .toc{max-width:44rem;margin:1.8rem auto 0;font-size:.8rem;color:var(--ink-faint);line-height:1.9}
 .toc ol{list-style:none;padding:0;margin:0;columns:2;column-gap:2rem}
 .toc li{margin:0;break-inside:avoid;display:flex}
@@ -191,7 +193,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[t
 }
 @media (max-width:640px){
   body{font-size:1rem}.sec{padding:2.5rem 0 .5rem}.hero{padding:3rem 0 1rem}
-  .wrap{padding:0 1.1rem}
+  .wrap{padding-left:1.1rem;padding-right:1.1rem}
   .viz{padding:.8rem .75rem .9rem}
   .photos{grid-template-columns:1fr}
   .toc ol{columns:1}
