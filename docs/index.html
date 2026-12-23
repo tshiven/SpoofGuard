@@ -28,26 +28,9 @@
 
   <div class="col">
     <p class="byline">
-      Shiven Tiwari &middot; Electrical Engineering, UCLA &middot; December 2026<br>
-      <a href="https://github.com/tshiven/SpoofGuard">GitHub</a> &middot;
-      <a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a>
+      By Shiven Tiwari &middot; <a href="https://github.com/tshiven/SpoofGuard">GitHub</a>
     </p>
   </div>
-
-  <nav class="toc" aria-label="Contents">
-    <ol>
-      <li><a href="#lies"><span>01</span>When GPS lies</a></li>
-      <li><a href="#tracking"><span>02</span>How a receiver tracks a satellite</a></li>
-      <li><a href="#distortion"><span>03</span>How a counterfeit distorts the peak</a></li>
-      <li><a href="#taps"><span>04</span>Why three taps are not always enough</a></li>
-      <li><a href="#architecture"><span>05</span>Splitting the work between host and FPGA</a></li>
-      <li><a href="#correlator"><span>06</span>Inside the correlator</a></li>
-      <li><a href="#detector"><span>07</span>A detector in integer arithmetic</a></li>
-      <li><a href="#adaptive"><span>08</span>Adaptive three/seven-tap correlation</a></li>
-      <li><a href="#board"><span>09</span>On the physical FPGA</a></li>
-      <li><a href="#limits"><span>10</span>Limitations and future directions</a></li>
-    </ol>
-  </nav>
 </header>
 
 <!-- ================= 01 ================= -->
@@ -867,7 +850,6 @@ mode7 &lt;= dwell_next != 0 || index_next == 0;</code></pre>
   </div>
   <ul class="further">
     <li><a href="https://github.com/tshiven/SpoofGuard">Source repository</a><span>Verilog RTL, cocotb testbenches, host link and replay, Python models and signal processing.</span></li>
-    <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_report.md">Technical report</a><span>A static companion to this article covering the same detection principle, architecture, results and trade-offs.</span></li>
     <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/docs/technical_handoff.md">Implementation handoff</a><span>Module hierarchy, design rationale, integer equations, frozen thresholds and an evidence map for every number.</span></li>
     <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/fpga/HW_LOG.md">Hardware log</a><span>What was observed on the board at each bring-up stage, measured and inferred kept apart.</span></li>
     <li><a href="https://github.com/tshiven/SpoofGuard/blob/main/results/stage7/README.md">Benchmark results</a><span>Three-policy comparison, switching activity and board case selection.</span></li>
