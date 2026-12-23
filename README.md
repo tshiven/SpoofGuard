@@ -170,13 +170,6 @@ Two tests need `data/` and are reported as skipped without it. Board runs (Stage
 [FPGA README](fpga/README.md#build-and-program), and the simulation benchmark in
 [`results/stage7/README.md`](results/stage7/README.md).
 
-## Development note
-
-SpoofGuard was developed with substantial AI assistance. The author defined the project, its research question and
-the main architectural decisions (the host-FPGA split, buffered replay and the comparison of three tap policies),
-directed the work stage by stage, and reviewed the design, its verification and the results. Anthropic's Claude wrote
-most of the Python and Verilog, ran much of the verification and helped draft the documentation.
-
 ## References
 
 TEXBAT: T. E. Humphreys et al., "The Texas Spoofing Test Battery," *Proc. ION GNSS 2012*;
