@@ -450,11 +450,6 @@ early-late span with 46 % fewer tap operations, although the corresponding reduc
 is only a few percent. Whether adaptive monitoring is worth its complexity in a real receiver depends on evidence this
 project does not yet have, chiefly power measurements and broader data.
 
-**Development note.** SpoofGuard was developed with substantial AI assistance. The author defined the project, its research question and
-the main architectural decisions (the host-FPGA split, buffered replay and the comparison of three tap policies),
-directed the work stage by stage, and reviewed the design, its verification and the results. Anthropic's Claude wrote
-most of the Python and Verilog, ran much of the verification and helped draft the documentation.
-
 **Further reading.** The [technical handoff](technical_handoff.md) contains the module hierarchy, design rationale,
 integer equations, frozen thresholds, verification details and a map from every number in this report to its source
 file.
